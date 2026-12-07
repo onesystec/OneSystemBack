@@ -121,13 +121,21 @@ export async function scopeToOwningClient(request: FastifyRequest): Promise<void
  * vehicle but have no id in their address (the reports ask for one in the query).
  */
 async function platformOwner(request: FastifyRequest, kind: "device" | "vehicle", id: string | undefined): Promise<string | undefined> {
-  const user = request.user;
-  if (!user || request.apiKeyId || user.viewAs || user.actingAs || user.allowedArea || (user.role !== "owner" && user.role !== "admin")) return undefined;
   if (!id || !UUID.test(id)) return undefined;
   // The caller's email is looked at first: for everyone but OneSystec's people nothing else is read.
-  if (!(await isPlatformUser(user.userId))) return undefined;
+  if (!(await seesAllClients(request))) return undefined;
   const owner = await owningOrgOf(kind, id);
-  return owner && owner !== user.orgId ? owner : undefined;
+  return owner && owner !== request.user.orgId ? owner : undefined;
+}
+
+/**
+ * Whether the caller is one of OneSystec's people looking at their own overview, where every client's vehicles are listed: not an API
+ * key, not looking at or managing one client, and not an account limited to a fleet.
+ */
+export async function seesAllClients(request: FastifyRequest): Promise<boolean> {
+  const user = request.user;
+  if (!user || request.apiKeyId || user.viewAs || user.actingAs || user.allowedArea || (user.role !== "owner" && user.role !== "admin")) return false;
+  return isPlatformUser(user.userId);
 }
 
 export function owningClientOfVehicle(request: FastifyRequest, vehicleId: string): Promise<string | undefined> {

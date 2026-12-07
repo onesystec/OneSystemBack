@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getVehicleForOrg: vi.fn(),
   isPlatformUser: vi.fn(),
   owningOrgOf: vi.fn(),
+  listOrgIdsWithVehicles: vi.fn(),
 }));
 
 vi.mock("../../src/services/userModules.service.js", async (importOriginal) => ({
@@ -22,6 +23,7 @@ vi.mock("../../src/services/drivingStyle.service.js", async (importOriginal) => 
 vi.mock("../../src/services/vehicle.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/vehicle.service.js")>()),
   getVehicleForOrg: mocks.getVehicleForOrg,
+  listOrgIdsWithVehicles: mocks.listOrgIdsWithVehicles,
 }));
 vi.mock("../../src/services/platform.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/platform.service.js")>()),
@@ -101,5 +103,32 @@ describe("GET /vehicles/:id/driving-style/trend", () => {
     mocks.getUserModules.mockResolvedValue(["conduccion"]);
     mocks.getVehicleForOrg.mockResolvedValue(undefined);
     expect((await trend()).statusCode).toBe(404);
+  });
+});
+
+describe("GET /driving-style (the whole fleet)", () => {
+  const fleet = (headers = login()) => app.inject({ method: "GET", url: "/driving-style?days=7", headers });
+
+  it("answers the caller's own organization", async () => {
+    expect((await fleet()).statusCode).toBe(200);
+    expect(mocks.getDrivingStyle).toHaveBeenCalledTimes(1);
+    expect(mocks.getDrivingStyle).toHaveBeenCalledWith(expect.objectContaining({ orgId: "org-ds" }));
+    expect(mocks.listOrgIdsWithVehicles).not.toHaveBeenCalled();
+  });
+
+  it("puts every client's vehicles together for OneSystec's overview", async () => {
+    mocks.isPlatformUser.mockResolvedValue(true);
+    mocks.listOrgIdsWithVehicles.mockResolvedValue(["org-a", "org-b"]);
+    mocks.getDrivingStyle.mockImplementation(async ({ orgId }: { orgId: string }) => ({ days: 7, speedLimitKmh: 120, from: new Date(0), to: new Date(1), vehicles: [{ vehicleId: `v-${orgId}` }] }));
+    const res = await fleet(login("admin"));
+    expect(res.statusCode).toBe(200);
+    expect(res.json().vehicles.map((v: { vehicleId: string }) => v.vehicleId)).toEqual(["v-org-a", "v-org-b"]);
+  });
+
+  it("does not widen an account of OneSystec limited to a fleet", async () => {
+    mocks.isPlatformUser.mockResolvedValue(true);
+    const limited = { authorization: `Bearer ${app.jwt.sign({ userId: "u-ds", orgId: "org-ds", role: "admin", allowedArea: "Nord" } as never)}` };
+    expect((await fleet(limited)).statusCode).toBe(200);
+    expect(mocks.listOrgIdsWithVehicles).not.toHaveBeenCalled();
   });
 });

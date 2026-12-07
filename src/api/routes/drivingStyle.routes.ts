@@ -9,8 +9,8 @@ import {
 } from "../../services/drivingStyle.service.js";
 import { getUserModules } from "../../services/userModules.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
-import { getVehicleForOrg } from "../../services/vehicle.service.js";
-import { requireAuth, requireModule } from "../middlewares/auth.middleware.js";
+import { getVehicleForOrg, listOrgIdsWithVehicles } from "../../services/vehicle.service.js";
+import { requireAuth, requireModule, seesAllClients } from "../middlewares/auth.middleware.js";
 
 /** Feeds the app's Conducción page. Same calculation as the public /v1 API (one
  * implementation), but behind the user's login so the área restriction applies. */
@@ -56,19 +56,28 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
       const parsed = query.safeParse(request.query);
       if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
 
-      const result = await getDrivingStyle({
-        orgId: request.user.orgId,
-        allowedArea: request.user.allowedArea,
-        days: parsed.data.days,
-        from: parsed.data.from,
-        speedLimitKmh: parsed.data.speedLimit,
-        useVehicleLimits: true,
-        preferVelocity: true,
-        useRoadLimits: true,
-        // The tolls are of the Peajes section: only said to those who have it.
-        includeTolls: !request.apiKeyId && (await getUserModules(request.user.userId)).includes("peajes"),
-      });
-      return { ...result, rules: DRIVING_RULES };
+      // The tolls are of the Peajes section: only said to those who have it.
+      const includeTolls = !request.apiKeyId && (await getUserModules(request.user.userId)).includes("peajes");
+      const fleetOf = (orgId: string) =>
+        getDrivingStyle({
+          orgId,
+          allowedArea: request.user.allowedArea,
+          days: parsed.data.days,
+          from: parsed.data.from,
+          speedLimitKmh: parsed.data.speedLimit,
+          useVehicleLimits: true,
+          preferVelocity: true,
+          useRoadLimits: true,
+          includeTolls,
+        });
+
+      // OneSystec's own organization holds none of the clients' vehicles: its fleet is every client's, as on its map.
+      if (await seesAllClients(request)) {
+        const orgIds = await listOrgIdsWithVehicles();
+        const results = await Promise.all((orgIds.length > 0 ? orgIds : [request.user.orgId]).map(fleetOf));
+        return { ...results[0]!, vehicles: results.flatMap((r) => r.vehicles), rules: DRIVING_RULES };
+      }
+      return { ...(await fleetOf(request.user.orgId)), rules: DRIVING_RULES };
     },
   );
 

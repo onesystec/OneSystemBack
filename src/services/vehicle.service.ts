@@ -21,6 +21,12 @@ export async function listAllVehicles(): Promise<Vehicle[]> {
   return db.select().from(vehicles);
 }
 
+/** The organizations that have vehicles: what OneSystec's fleet-wide views go through, one client at a time. */
+export async function listOrgIdsWithVehicles(): Promise<string[]> {
+  const rows = await db.selectDistinct({ orgId: vehicles.orgId }).from(vehicles);
+  return rows.map((row) => row.orgId);
+}
+
 export async function getVehicleForOrg(
   orgId: string,
   vehicleId: string,
