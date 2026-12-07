@@ -16,7 +16,8 @@ export async function cuentaGmnl(email: string, orgId: string | undefined): Prom
     .where(sql`lower(${users.email}) = ${email.toLowerCase()}`)
     .limit(1);
   if (propio && (propio.role === "owner" || propio.role === "admin")) return { userId: propio.userId, orgId: propio.orgId };
-  if (!orgId) return null;
+  if (!orgId || !/^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/.test(orgId.trim())) return null;
+  orgId = orgId.trim();
   const [owner] = await db
     .select({ userId: users.id, orgId: users.orgId })
     .from(users)
