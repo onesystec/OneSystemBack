@@ -3,7 +3,7 @@ import { db } from "../db/client.js";
 import { devices } from "../db/schema/index.js";
 import type { DeviceWindow } from "./position.service.js";
 import { clipWindows, getAssignmentWindows } from "./vehicleAssignment.service.js";
-import { getRoadTotals, getSpeedingStretches, roadStatsSince, summarizeRoad, type RoadSummary } from "./roadDriving.service.js";
+import { computeStretches, getRoadTotals, getSpeedingStretches, roadStatsSince, summarizeRoad, type RoadSummary } from "./roadDriving.service.js";
 import { listVehiclesForOrg } from "./vehicle.service.js";
 import { fetchVelocityScores, type VelocityVehicleScores } from "./velocityScores.service.js";
 
@@ -639,6 +639,9 @@ export interface DrivingIncident {
 }
 
 const MAX_INCIDENTS = 500;
+/** How long after a window ends the stored stretches may still be missing, and the longest window worked out on the spot. */
+const NOT_YET_STORED_MS = 45 * 60_000;
+const LIVE_STRETCH_WINDOW_MS = 24 * 60 * 60_000;
 
 /**
  * Where and when each incident happened (newest MAX_INCIDENTS, returned oldest -> newest). `windows` are the devices the vehicle
@@ -653,45 +656,72 @@ export async function getVehicleIncidents(
 ): Promise<DrivingIncident[]> {
   const to = new Date();
   const from = new Date(to.getTime() - days * 24 * 60 * 60 * 1000);
+  return getIncidentsBetween(windows, from, to, speedLimitKmh, { roadOf });
+}
+
+/**
+ * The same, between two moments (a trip's, say): the harsh events found in the positions (unless `harsh` is false) and the speeding,
+ * by the limit of each road when `roadOf` is the vehicle and the stored totals cover the window, otherwise by one limit.
+ */
+export async function getIncidentsBetween(
+  windows: readonly DeviceWindow[],
+  from: Date,
+  to: Date,
+  speedLimitKmh: number,
+  options: { roadOf?: string; harsh?: boolean } = {},
+): Promise<DrivingIncident[]> {
+  const { roadOf, harsh = true } = options;
   const segments = clipWindows(windows, from, to).map((w) => ({ key: "vehicle", deviceId: w.deviceId, from: w.from, to: w.to ?? to }));
   if (segments.length === 0) return [];
   const since = roadOf ? await roadStatsSince() : null;
-  const byRoad = roadOf !== undefined && since !== null && since.getTime() <= from.getTime() + 24 * 60 * 60_000;
+  const byRoad = roadOf !== undefined && since !== null && since.getTime() <= from.getTime() + 24 * 60 * 60 * 1000;
 
-  const { rows } = await db.execute<{
-    type: IncidentType;
-    ts: Date;
-    lat: number;
-    lng: number;
-    from_speed: number | null;
-    speed: number;
-    angle_delta: number | null;
-  }>(sql`
-    with ${pairsCte(segments)}, r as (
-      select *, sum(case when speed > ${speedLimitKmh} and not coalesce(p_speed > ${speedLimitKmh}, false) then 1 else 0 end)
-                  over (order by ts) as run_id
-      from t
-    ), sustained as (
-      select run_id from r where speed > ${speedLimitKmh}
-      group by run_id having extract(epoch from (max(ts) - min(ts))) >= ${MIN_SPEEDING_STRETCH_S}
-    ), peaks as (
-      select distinct on (r.run_id) r.ts, r.lat, r.lng, r.speed
-      from r join sustained using (run_id)
-      where r.speed > ${speedLimitKmh}
-      order by r.run_id, r.speed desc
-    ), events as (
-      select 'harshBraking' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${isBraking}
-      union all
-      select 'harshAcceleration', ts, lat, lng, p_speed, speed, null from t where ${isAcceleration}
-      union all
-      select 'harshCornering', ts, lat, lng, null, speed, angle_delta from t where ${isCornering}
-      ${byRoad ? sql`` : sql`union all
-      select 'speeding', ts, lat, lng, null, speed, null from peaks`}
-    )
-    select * from events order by ts desc limit ${MAX_INCIDENTS}
-  `);
+  const branches = [
+    ...(harsh
+      ? [
+          sql`select 'harshBraking' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${isBraking}`,
+          sql`select 'harshAcceleration' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${isAcceleration}`,
+          sql`select 'harshCornering' as type, ts, lat, lng, null::integer as from_speed, speed, angle_delta::float from t where ${isCornering}`,
+        ]
+      : []),
+    ...(byRoad ? [] : [sql`select 'speeding' as type, ts, lat, lng, null::integer as from_speed, speed, null::float as angle_delta from peaks`]),
+  ];
 
-  const stretches = byRoad ? await getSpeedingStretches(roadOf!, from, to) : [];
+  const rows =
+    branches.length === 0
+      ? []
+      : (
+          await db.execute<{
+            type: IncidentType;
+            ts: Date;
+            lat: number;
+            lng: number;
+            from_speed: number | null;
+            speed: number;
+            angle_delta: number | null;
+          }>(sql`
+            with ${pairsCte(segments)}, r as (
+              select *, sum(case when speed > ${speedLimitKmh} and not coalesce(p_speed > ${speedLimitKmh}, false) then 1 else 0 end)
+                          over (order by ts) as run_id
+              from t
+            ), sustained as (
+              select run_id from r where speed > ${speedLimitKmh}
+              group by run_id having extract(epoch from (max(ts) - min(ts))) >= ${MIN_SPEEDING_STRETCH_S}
+            ), peaks as (
+              select distinct on (r.run_id) r.ts, r.lat, r.lng, r.speed
+              from r join sustained using (run_id)
+              where r.speed > ${speedLimitKmh}
+              order by r.run_id, r.speed desc
+            ), events as (
+              ${sql.join(branches, sql` union all `)}
+            )
+            select * from events order by ts desc limit ${MAX_INCIDENTS}
+          `)
+        ).rows;
+
+  // The job stores the stretches every half hour: a short window that ends just now (a trip that has just finished) is worked out here.
+  const justNow = to.getTime() > Date.now() - NOT_YET_STORED_MS && to.getTime() - from.getTime() <= LIVE_STRETCH_WINDOW_MS;
+  const stretches = byRoad ? (justNow ? await computeStretches(windows, from, to) : await getSpeedingStretches(roadOf!, from, new Date(to.getTime() + 1))) : [];
   const fromRoads = stretches.map(
     (r): DrivingIncident => ({
       type: "speeding",

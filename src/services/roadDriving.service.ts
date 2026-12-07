@@ -1,8 +1,9 @@
-import { and, asc, eq, gte, inArray, lt, sql } from "drizzle-orm";
+import { and, asc, eq, gte, inArray, lt, lte, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { positions, vehicleRoadHourly, vehicleSpeedingStretches, vehicles } from "../db/schema/index.js";
 import { roadLimitsForPointsAsync } from "./roadSpeed.service.js";
 import { tollHitsOfRoute } from "./tollDetection.service.js";
+import type { DeviceWindow } from "./position.service.js";
 import { clipWindows, getAssignmentWindows } from "./vehicleAssignment.service.js";
 
 /**
@@ -361,6 +362,25 @@ export function summarizeRoad(totals: RoadTotals | undefined, includeTolls: bool
     slowdowns:
       totals.hardDrops === null ? null : { count: totals.hardDrops, per100Km: totals.km >= MIN_DISTANCE_KM ? round1((totals.hardDrops / totals.km) * 100) : null },
   };
+}
+
+/**
+ * The same stretches worked out now from the positions, for a short window the job may not have read yet (it runs every half hour): a trip
+ * that has just ended.
+ */
+export async function computeStretches(windows: readonly DeviceWindow[], from: Date, to: Date): Promise<Stretch[]> {
+  const out: Stretch[] = [];
+  for (const window of clipWindows(windows, from, to)) {
+    const rows = await db
+      .select({ ts: positions.ts, lat: positions.lat, lng: positions.lng, speed: positions.speed, angle: positions.angle })
+      .from(positions)
+      .where(and(eq(positions.deviceId, window.deviceId), gte(positions.ts, window.from), lte(positions.ts, window.to ?? to), sql`(${positions.lat} <> 0 or ${positions.lng} <> 0)`))
+      .orderBy(asc(positions.ts));
+    if (rows.length < 2) continue;
+    const limits = await roadLimitsForPointsAsync(rows.map((p) => [p.lat, p.lng, p.speed >= HEADING_MIN_SPEED_KMH ? p.angle : null] as const));
+    out.push(...analyzeRoute(rows, limits).stretches);
+  }
+  return out;
 }
 
 /** The stretches over the limit of the road of one vehicle in a window, oldest first. */

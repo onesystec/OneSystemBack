@@ -6,7 +6,9 @@ import {
   getLatestPositionsForDevices,
   getPositionHistory,
 } from "../../services/position.service.js";
+import { DEFAULT_SPEED_LIMIT_KMH, getIncidentsBetween } from "../../services/drivingStyle.service.js";
 import { getVehicleTrips } from "../../services/trips.service.js";
+import { getUserModules } from "../../services/userModules.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
 import { getVehicleForOrg, listVehiclesForOrg } from "../../services/vehicle.service.js";
 import { requireAuth, requireModule } from "../middlewares/auth.middleware.js";
@@ -23,6 +25,9 @@ const tripsQuerySchema = z.object({
   from: z.coerce.date(),
   to: z.coerce.date().optional(),
 });
+
+const MAX_INCIDENTS_RANGE_MS = 31 * 24 * 60 * 60 * 1000;
+const incidentsQuerySchema = z.object({ from: z.coerce.date(), to: z.coerce.date() });
 
 const eventsQuerySchema = z.object({
   from: z.coerce.date().optional(),
@@ -147,6 +152,42 @@ export async function positionsRoutes(app: FastifyInstance): Promise<void> {
       if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
       const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
       return { trips: await getVehicleTrips(windows, parsed.data.from, parsed.data.to) };
+    },
+  );
+
+  app.get(
+    "/vehicles/:id/incidents",
+    {
+      // The events of a stretch of the route history (a trip): what the Storico lists beside it.
+      preHandler: requireModule("historial"),
+      schema: {
+        tags: ["Positions"],
+        summary: "Excesos de velocidad y maniobras bruscas de un vehículo entre dos momentos",
+        security: AUTH,
+        querystring: {
+          type: "object",
+          required: ["from", "to"],
+          properties: {
+            from: { type: "string", format: "date-time" },
+            to: { type: "string", format: "date-time" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = incidentsQuerySchema.safeParse(request.query);
+      if (!parsed.success || !z.string().uuid().safeParse(id).success) return reply.code(400).send({ error: "Invalid vehicle or range" });
+      const { from, to } = parsed.data;
+      if (to < from || to.getTime() - from.getTime() > MAX_INCIDENTS_RANGE_MS) return reply.code(400).send({ error: "The range is too long: 31 days at most" });
+
+      const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
+      if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+      const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
+      // The harsh manoeuvres are part of the driving style: only for who has it. Speeding is on the route either way.
+      const modules = request.apiKeyId ? [] : await getUserModules(request.user.userId);
+      const harsh = request.apiKeyId !== undefined || modules.includes("conduccion") || modules.includes("cockpit");
+      return { incidents: await getIncidentsBetween(windows, from, to, vehicle.speedLimitKmh ?? DEFAULT_SPEED_LIMIT_KMH, { roadOf: vehicle.id, harsh }) };
     },
   );
 

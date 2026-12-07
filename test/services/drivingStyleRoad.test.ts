@@ -24,7 +24,7 @@ vi.mock("../../src/services/vehicle.service.js", () => ({ listVehiclesForOrg: as
 const clientModule = (await import("../../src/db/client.js")) as unknown as { __pg: PGlite };
 const pg = clientModule.__pg;
 const { recomputeRoadStats, getRoadTotals, daysWithoutRoadStats } = await import("../../src/services/roadDriving.service.js");
-const { getDrivingStyle, getVehicleIncidents, clearDrivingStyleCache } = await import("../../src/services/drivingStyle.service.js");
+const { getDrivingStyle, getIncidentsBetween, getVehicleIncidents, clearDrivingStyleCache } = await import("../../src/services/drivingStyle.service.js");
 
 // The A22 at Bolzano: 110 km/h for cars.
 const A22 = { lat: 46.491375, lng: 11.3591755 };
@@ -150,6 +150,20 @@ describe("Stile di guida with the stored totals", () => {
     clearDrivingStyleCache();
     const early = await getDrivingStyle({ ...query, orgId: "org-early", days: 30, from: new Date("2026-10-01T00:00:00Z") });
     expect(early.vehicles[0]!.speedingBasis).toBe("limit");
+  });
+
+  it("works out the stretches of a window that has just ended, which the job has not stored yet", async () => {
+    await pg.exec("create table stretches_kept as select * from vehicle_speeding_stretches; delete from vehicle_speeding_stretches");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-12-01T10:10:00Z"));
+    try {
+      const incidents = await getIncidentsBetween([{ deviceId: DEV_FAST, from: new Date(0), to: null }], at("09:59:00"), at("10:06:00"), 120, { roadOf: VEH_FAST, harsh: false });
+      expect(incidents).toHaveLength(1);
+      expect(incidents[0]).toMatchObject({ type: "speeding", speed: 130, speedLimit: 110 });
+    } finally {
+      vi.useRealTimers();
+      await pg.exec("insert into vehicle_speeding_stretches select * from stretches_kept; drop table stretches_kept");
+    }
   });
 
   it("lists the stretches over the limit of the road in the incidents", async () => {
