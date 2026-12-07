@@ -107,18 +107,31 @@ const UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a
  * another organization simply does not exist. A read-only look at a client's account (viewAs) is never widened this way.
  */
 export async function scopeToOwningClient(request: FastifyRequest): Promise<void> {
-  const user = request.user;
-  if (!user || request.apiKeyId || user.viewAs || user.actingAs || user.allowedArea || (user.role !== "owner" && user.role !== "admin")) return;
   const route = request.routeOptions?.url ?? "";
   const kind = route.startsWith("/devices/:id") ? "device" : route.startsWith("/vehicles/:id") ? "vehicle" : null;
   if (!kind) return;
   const id = (request.params as { id?: string } | undefined)?.id;
-  if (!id || !UUID.test(id)) return;
+  const owner = await platformOwner(request, kind, id);
+  if (owner) request.user = { ...request.user, orgId: owner };
+}
+
+/**
+ * The organization that owns this vehicle or device when the caller is one of OneSystec's people looking at a client's one (what the rule
+ * above does for `/vehicles/:id` routes); undefined for everyone else and when it is the caller's own. For the routes that are about a
+ * vehicle but have no id in their address (the reports ask for one in the query).
+ */
+async function platformOwner(request: FastifyRequest, kind: "device" | "vehicle", id: string | undefined): Promise<string | undefined> {
+  const user = request.user;
+  if (!user || request.apiKeyId || user.viewAs || user.actingAs || user.allowedArea || (user.role !== "owner" && user.role !== "admin")) return undefined;
+  if (!id || !UUID.test(id)) return undefined;
   // The caller's email is looked at first: for everyone but OneSystec's people nothing else is read.
-  if (!(await isPlatformUser(user.userId))) return;
+  if (!(await isPlatformUser(user.userId))) return undefined;
   const owner = await owningOrgOf(kind, id);
-  if (!owner || owner === user.orgId) return;
-  request.user = { ...user, orgId: owner };
+  return owner && owner !== user.orgId ? owner : undefined;
+}
+
+export function owningClientOfVehicle(request: FastifyRequest, vehicleId: string): Promise<string | undefined> {
+  return platformOwner(request, "vehicle", vehicleId);
 }
 
 /** For the public /v1 API: only API keys, never a login JWT. */
