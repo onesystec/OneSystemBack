@@ -6,6 +6,23 @@ const mocks = vi.hoisted(() => ({
   buildReport: vi.fn(),
   isPlatformUser: vi.fn(),
   owningOrgOf: vi.fn(),
+  listOrgsWithVehicles: vi.fn(),
+  findUserById: vi.fn(),
+  canEmailLoginCodes: vi.fn(),
+  sendReportEmail: vi.fn(),
+}));
+vi.mock("../../src/services/vehicle.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/vehicle.service.js")>()),
+  listOrgsWithVehicles: mocks.listOrgsWithVehicles,
+}));
+vi.mock("../../src/services/auth.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/auth.service.js")>()),
+  findUserById: mocks.findUserById,
+}));
+vi.mock("../../src/services/email.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/email.service.js")>()),
+  canEmailLoginCodes: mocks.canEmailLoginCodes,
+  sendReportEmail: mocks.sendReportEmail,
 }));
 
 vi.mock("../../src/services/userModules.service.js", async (importOriginal) => ({
@@ -87,5 +104,54 @@ describe("GET /reports/:type", () => {
     mocks.owningOrgOf.mockResolvedValue("org-client");
     await get("uso-diario", `${q}&vehicleId=${VEHICLE}`, login("admin"));
     expect(mocks.buildReport).toHaveBeenCalledWith("uso-diario", expect.objectContaining({ orgId: "org-client", vehicleId: VEHICLE }));
+  });
+
+  it("is made for every client, with its name, when OneSystec asks for the whole fleet; its fleet filter picks one client", async () => {
+    mocks.isPlatformUser.mockResolvedValue(true);
+    mocks.listOrgsWithVehicles.mockResolvedValue([
+      { id: "org-1", name: "Alfa" },
+      { id: "org-2", name: "Beta" },
+    ]);
+    const all = await get("uso-diario", q, login("admin"));
+    expect(all.json().report.rows).toEqual([
+      { vehicle: "A", client: "Alfa" },
+      { vehicle: "A", client: "Beta" },
+    ]);
+    mocks.buildReport.mockClear();
+    await get("uso-diario", `${q}&fleetGroup=Beta`, login("admin"));
+    expect(mocks.buildReport).toHaveBeenCalledTimes(1);
+    expect(mocks.buildReport).toHaveBeenCalledWith("uso-diario", expect.objectContaining({ orgId: "org-2", fleetGroup: undefined }));
+  });
+
+  it("needs a point for the passes report", async () => {
+    expect((await get("passaggi", q)).statusCode).toBe(400);
+    expect((await get("passaggi", `${q}&lat=45&lng=9&place=Via%20Roma`)).statusCode).toBe(200);
+    expect(mocks.buildReport).toHaveBeenCalledWith("passaggi", expect.objectContaining({ point: { lat: 45, lng: 9, radiusMeters: 150, label: "Via Roma" } }));
+  });
+});
+
+describe("POST /reports/:type/email", () => {
+  const send = (headers = login()) => app.inject({ method: "POST", url: `/reports/uso-diario/email?${q}`, headers });
+
+  it("sends the Excel file to the person's own address", async () => {
+    mocks.canEmailLoginCodes.mockReturnValue(true);
+    mocks.findUserById.mockResolvedValue({ id: "u-rep", email: "me@example.com" });
+    mocks.sendReportEmail.mockResolvedValue(true);
+    const status = await app.inject({ method: "GET", url: "/reports/email-status", headers: login() });
+    expect(status.json()).toEqual({ available: true, to: "me@example.com" });
+    const res = await send();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ sentTo: "me@example.com" });
+    expect(mocks.sendReportEmail).toHaveBeenCalledWith("me@example.com", expect.objectContaining({ filename: "onetrack-uso-diario-2026-12-01_2026-12-07.xlsx", rows: 1 }), "it");
+  });
+
+  it("says when email is not set up, and when the provider refuses", async () => {
+    mocks.canEmailLoginCodes.mockReturnValue(false);
+    expect((await app.inject({ method: "GET", url: "/reports/email-status", headers: login() })).json()).toEqual({ available: false, to: null });
+    expect((await send()).statusCode).toBe(503);
+    mocks.canEmailLoginCodes.mockReturnValue(true);
+    mocks.findUserById.mockResolvedValue({ id: "u-other", email: "me@example.com" });
+    mocks.sendReportEmail.mockResolvedValue(false);
+    expect((await send()).statusCode).toBe(502);
   });
 });

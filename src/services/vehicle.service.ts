@@ -1,6 +1,6 @@
 import { and, eq } from "drizzle-orm";
 import { db } from "../db/client.js";
-import { devices, vehicles, type NewVehicle, type Vehicle } from "../db/schema/index.js";
+import { devices, organizations, vehicles, type NewVehicle, type Vehicle } from "../db/schema/index.js";
 import { invalidateDeviceFleets } from "../realtime/deviceFleet.js";
 
 /** `allowedArea` is a hard restriction (from the caller's JWT), not an optional UI
@@ -25,6 +25,15 @@ export async function listAllVehicles(): Promise<Vehicle[]> {
 export async function listOrgIdsWithVehicles(): Promise<string[]> {
   const rows = await db.selectDistinct({ orgId: vehicles.orgId }).from(vehicles);
   return rows.map((row) => row.orgId);
+}
+
+/** The clients that have vehicles, by name: what OneSystec's fleet-wide reports go through. */
+export async function listOrgsWithVehicles(): Promise<Array<{ id: string; name: string }>> {
+  return db
+    .selectDistinct({ id: organizations.id, name: organizations.name })
+    .from(vehicles)
+    .innerJoin(organizations, eq(organizations.id, vehicles.orgId))
+    .orderBy(organizations.name);
 }
 
 export async function getVehicleForOrg(

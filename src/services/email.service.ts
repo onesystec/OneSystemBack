@@ -122,6 +122,50 @@ export async function sendAlertDigest(to: string, orgName: string, alerts: Alert
   }
 }
 
+const REPORT_COPY: Record<Language, { subject: (title: string, period: string) => string; body: (title: string, period: string, rows: number) => string; footer: string }> = {
+  es: {
+    subject: (title, period) => `${title} · ${period}`,
+    body: (title, period, rows) => `Adjunto va el informe «${title}» del ${period} (${rows} filas), en Excel.`,
+    footer: "Lo recibes porque lo pediste desde OneTrack.",
+  },
+  it: {
+    subject: (title, period) => `${title} · ${period}`,
+    body: (title, period, rows) => `In allegato il rapporto «${title}» dal ${period} (${rows} righe), in Excel.`,
+    footer: "Lo ricevi perché l'hai chiesto da OneTrack.",
+  },
+};
+
+/** A report the person asked to receive, as an Excel attachment. True only if the provider accepted the message. */
+export async function sendReportEmail(
+  to: string,
+  report: { title: string; period: string; rows: number; filename: string; content: Buffer },
+  language: Language = DEFAULT_LANGUAGE,
+): Promise<boolean> {
+  if (!resend || !env.AUTH_EMAIL_FROM) return false;
+  const copy = pick(language, REPORT_COPY);
+  try {
+    const { error } = await resend.emails.send({
+      from: fromOneTrack(env.AUTH_EMAIL_FROM),
+      to,
+      subject: copy.subject(report.title, report.period),
+      html: `
+        <div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#334155;font-size:14px;">
+          <p>${escapeHtml(copy.body(report.title, report.period, report.rows))}</p>
+          <p style="color:#94a3b8;font-size:12px;">${escapeHtml(copy.footer)}</p>
+        </div>`,
+      attachments: [{ filename: report.filename, content: report.content }],
+    });
+    if (error) {
+      logger.error({ err: error, to }, "The email provider refused the report");
+      return false;
+    }
+    return true;
+  } catch (err) {
+    logger.error({ err, to }, "Failed to send the report");
+    return false;
+  }
+}
+
 const LOGIN_CODE_COPY: Record<Language, { subject: (code: string) => string; heading: string; body: string; expires: string; ignore: string }> = {
   es: {
     subject: (code) => `${code} es tu código de acceso a OneTrack`,

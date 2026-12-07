@@ -26,9 +26,26 @@ vi.mock("../../src/services/settings.service.js", () => ({
   }),
 }));
 
+// Monday: a depot-to-depot service of Mario from 07:00 to 10:00 Italian time. A circle on the way, and one where every drive starts.
+vi.mock("../../src/services/driverDirectory.service.js", () => ({
+  UNKNOWN_END_HOURS: 12,
+  listVehicleUsages: async (_org: string, plate: string) =>
+    plate === "AA111AA" ? [{ driver: { name: "Mario Rossi", phone: null, active: true }, from: "2026-12-07T06:00:00.000Z", to: "2026-12-07T09:00:00.000Z" }] : [],
+}));
+vi.mock("../../src/services/driverBeacon.service.js", () => ({ listRegisteredBeacons: async () => [] }));
+vi.mock("../../src/services/geofence.service.js", () => ({
+  listGeofencesForOrg: async (orgId: string) =>
+    orgId === "org-reports"
+      ? [
+          { name: "Cliente Bianchi", type: "circle", lat: 45.05, lng: 9, radiusMeters: 300, path: null },
+          { name: "Deposito", type: "circle", lat: 45, lng: 9, radiusMeters: 300, path: null },
+        ]
+      : [],
+}));
+
 const clientModule = (await import("../../src/db/client.js")) as unknown as { __pg: PGlite };
 const pg = clientModule.__pg;
-const { buildReport, minutesOutsideHours, daysOf, daysIn } = await import("../../src/services/reports.service.js");
+const { buildReport, minutesOutsideHours, daysOf, daysIn, mergeReports } = await import("../../src/services/reports.service.js");
 const { reportToXlsx } = await import("../../src/services/reportsExcel.js");
 
 const M_PER_DEG = 111_320;
@@ -49,7 +66,7 @@ async function drive(startUtc: string, minutes: number) {
 
 beforeAll(async () => {
   await pg.exec(`
-    create table positions (device_id uuid not null, ts timestamptz not null, lat double precision not null, lng double precision not null, speed integer not null);
+    create table positions (device_id uuid not null, ts timestamptz not null, lat double precision not null, lng double precision not null, speed integer not null, io_data jsonb not null default '{}');
     create table vehicle_device_assignments (vehicle_id uuid not null, device_id uuid not null, from_ts timestamptz not null, to_ts timestamptz);
     create table vehicle_daily_km (vehicle_id uuid not null, day date not null, km double precision not null, updated_at timestamptz not null default now());
     create table vehicle_speeding_stretches (vehicle_id uuid not null, started_at timestamptz not null, lat double precision not null, lng double precision not null, peak_speed integer not null, limit_kmh integer not null, duration_s integer not null);
@@ -59,6 +76,13 @@ beforeAll(async () => {
   await drive("2026-12-07T06:30:00Z", 40);
   await drive("2026-12-07T10:00:00Z", 20);
   await drive("2026-12-05T09:00:00Z", 15);
+  // Standing far from the drives with the ignition on: 14:00-14:13 Italian time, then off; and a 3-minute halt at 16:00, too short to count.
+  const standing = async (at: string, ignition: 0 | 1) =>
+    pg.query("insert into positions (device_id, ts, lat, lng, speed, io_data) values ($1, $2, 45.5, 9, 0, $3)", [DEV_A, at, JSON.stringify({ "239": ignition })]);
+  for (let minute = 0; minute <= 12; minute++) await standing(`2026-12-07T13:${String(minute).padStart(2, "0")}:00Z`, 1);
+  await standing("2026-12-07T13:13:00Z", 0);
+  await standing("2026-12-07T15:00:00Z", 1);
+  await standing("2026-12-07T15:03:00Z", 0);
   await pg.exec(`
     insert into vehicle_daily_km (vehicle_id, day, km) values ('${VEH_A}', '2026-12-05', 12.5), ('${VEH_A}', '2026-12-07', 55.04), ('${VEH_A}', '2026-12-08', 99);
     insert into vehicle_speeding_stretches values ('${VEH_A}', '2026-12-07T10:05:00Z', 45.01, 9.0, 112, 90, 40), ('${VEH_A}', '2026-12-04T10:05:00Z', 45.02, 9.0, 130, 110, 25);
@@ -140,6 +164,89 @@ describe("fuori-orario", () => {
     const hours = { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: { ...day, enabled: false }, sunday: { ...day, enabled: false } };
     expect(minutesOutsideHours({ startedAt: new Date("2026-12-07T10:00:00Z"), endedAt: new Date("2026-12-07T10:30:00Z") }, hours)).toBe(0);
     expect(minutesOutsideHours({ startedAt: new Date("2026-12-07T16:50:00Z"), endedAt: new Date("2026-12-07T17:30:00Z") }, hours)).toBe(29); // 18:01 to 18:29: the last minute of the day's hours is still work
+  });
+});
+
+describe("motore-acceso", () => {
+  it("lists the stops of five minutes or more with the engine on", async () => {
+    const report = await buildReport("motore-acceso", query);
+    expect(report.title).toBe("Motore acceso da fermo");
+    expect(report.rows.map((r) => [r.day, r.vehicle, r.from, r.until, r.minutes])).toEqual([["2026-12-07", "Furgone A", "14:00", "14:13", 13]]);
+  });
+});
+
+describe("zone", () => {
+  it("says when each vehicle came into and left each saved place", async () => {
+    const report = await buildReport("zone", query);
+    const atClient = report.rows.filter((r) => r.place === "Cliente Bianchi");
+    expect(atClient.map((r) => [r.day, r.entry])).toEqual([
+      ["2026-12-05", "10:06"],
+      ["2026-12-07", "07:36"],
+      ["2026-12-07", "11:06"],
+    ]);
+    expect(atClient.every((r) => r.exit !== null)).toBe(true);
+    // The first report of the period is already in the depot: no way in for that stay.
+    expect(report.rows.find((r) => r.place === "Deposito")).toMatchObject({ day: "2026-12-05", entry: null, exit: "10:00", stay: null });
+  });
+
+  it("says so when the client has no saved places", async () => {
+    const report = await buildReport("zone", { ...query, orgId: "org-without-places" });
+    expect(report.rows).toEqual([]);
+    expect(report.notes[0]).toContain("Non ci sono luoghi salvati");
+  });
+});
+
+describe("conducenti", () => {
+  it("gives each recognised driver's hours per day and vehicle, and says what is left out", async () => {
+    const report = await buildReport("conducenti", query);
+    expect(report.rows).toHaveLength(1);
+    expect(report.rows[0]).toMatchObject({ driver: "Mario Rossi", day: "2026-12-07", plate: "AA111AA", firstStart: "07:30", lastEnd: "08:10", trips: 1, driving: 40, source: "Registro servizi" });
+    expect(report.notes.join(" ")).toContain("Viaggi senza conducente riconosciuto: 2");
+  });
+});
+
+describe("lavoro-privato", () => {
+  it("splits each vehicle's kilometres between working hours and the rest", async () => {
+    const report = await buildReport("lavoro-privato", query);
+    expect(report.rows).toHaveLength(1);
+    const row = report.rows[0]!;
+    expect(row.km as number).toBeCloseTo(62.5, 0);
+    expect(row.privateKm as number).toBeCloseTo(37.5, 0); // 30 of the first 40 minutes, and the whole Saturday
+    expect(row.workKm as number).toBeCloseTo(25, 0);
+    expect(row.privateShare).toBe(60);
+  });
+});
+
+describe("passaggi", () => {
+  const point = { lat: 45.05, lng: 9, radiusMeters: 150, label: "Via Roma 1" };
+
+  it("lists when each vehicle was by the point", async () => {
+    const report = await buildReport("passaggi", { ...query, point });
+    expect(report.rows.map((r) => [r.day, r.arrival, r.vehicle])).toEqual([
+      ["2026-12-05", "10:06", "Furgone A"],
+      ["2026-12-07", "07:36", "Furgone A"],
+      ["2026-12-07", "11:06", "Furgone A"],
+    ]);
+    expect(report.notes[0]).toBe("Veicoli passati entro 150 m da: Via Roma 1.");
+  });
+
+  it("does not miss a vehicle that went by between two reports, and finds nobody where nobody went", async () => {
+    // Reports are 139 m apart: only the line between them comes this close to the point.
+    expect((await buildReport("passaggi", { ...query, point: { ...point, radiusMeters: 30 } })).rows).toHaveLength(3);
+    expect((await buildReport("passaggi", { ...query, point: { ...point, lng: 9.5 } })).rows).toEqual([]);
+  });
+});
+
+describe("mergeReports", () => {
+  it("puts the clients' reports together, with the client beside the vehicle and the days in order", async () => {
+    const one = await buildReport("passaggi", { ...query, point: { lat: 45.05, lng: 9, radiusMeters: 150 } });
+    const merged = mergeReports([
+      { client: "Uno", report: { ...one, rows: one.rows.slice(1) } },
+      { client: "Due", report: { ...one, rows: one.rows.slice(0, 1) } },
+    ]);
+    expect(merged.columns.map((c) => c.key)).toEqual(["day", "arrival", "departure", "stay", "client", "vehicle", "plate", "fleet", "distance"]);
+    expect(merged.rows.map((r) => r.client)).toEqual(["Due", "Uno", "Uno"]);
+    expect(merged.notes).toEqual(one.notes);
   });
 });
 
