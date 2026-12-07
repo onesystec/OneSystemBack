@@ -1,10 +1,10 @@
-import { inArray, isNotNull, and, sql } from "drizzle-orm";
+import { inArray, isNotNull, and, sql, type SQL } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { devices } from "../db/schema/index.js";
 import { addDays, romeDay, startOfRomeDay } from "./dailyKm.service.js";
 import type { DeviceWindow } from "./position.service.js";
 import { clipWindows, getAssignmentWindows } from "./vehicleAssignment.service.js";
-import { computeStretches, getRoadTotals, getSpeedingStretches, roadStatsSince, summarizeRoad, type RoadSummary } from "./roadDriving.service.js";
+import { computeStretches, getRoadHours, getRoadTotals, getSpeedingStretches, roadStatsSince, summarizeRoad, type RoadSummary } from "./roadDriving.service.js";
 import { listVehiclesForOrg } from "./vehicle.service.js";
 import { fetchVelocityScores, type VelocityVehicleScores } from "./velocityScores.service.js";
 
@@ -35,6 +35,21 @@ const MIN_CORNERING_SPEED_KMH = 25;
 /** The physics only holds between reports this close; further apart they're averaged away. */
 const MAX_DENSE_GAP_S = 10;
 const MIN_SPEEDING_STRETCH_S = 10;
+/**
+ * Two reports less than a second apart cannot be told apart by their speeds and headings: the heading jumping between them read as a
+ * violent turn (a tracker that sends bursts showed three times the corners it drove).
+ */
+const MIN_REPORT_GAP_S = 1;
+/**
+ * The rules of the app's own calculation, set on 2026-12-07 against Radius Velocity's accelerometer reports of the same fleet (its drivers:
+ * 0.1-1.2 harsh brakings and 0.1-1.8 harsh corners an hour, hardly any acceleration): higher thresholds, and one event per manoeuvre
+ * (hits less than 5 s apart are the same one). The public /v1 API keeps the original ones.
+ */
+const CALIBRATED = { braking: 4.5, acceleration: 4.0, cornering: 6.0, sameManoeuvreS: 5 };
+/** The app's speeding score by the share of the time over the limit of the road: each percent costs this many points. */
+export const SPEEDING_POINTS_PER_PCT = 2.5;
+/** With less than this on roads with a known limit, a share says little: the count of stretches stands. */
+const MIN_KNOWN_FOR_SHARE_S = 600;
 const MOVING_SPEED_KMH = 3;
 const MAX_TRACKED_GAP_S = 120;
 const MAX_PLAUSIBLE_KMH = 250;
@@ -176,6 +191,8 @@ export function summarize(
   scoring: VehicleDrivingStyle["scoring"] = "per_100km",
   /** How little driving is too little to score (a single day of the trend is judged with less than a whole period). */
   least: { hours: number; km: number } = { hours: VELOCITY_METHOD.minHours, km: MIN_DISTANCE_KM },
+  /** The speeding score worked out another way (by the share of the time over the limit of the road), instead of from the count. */
+  speedingScore?: number,
 ): Omit<VehicleDrivingStyle, "vehicleId" | "name" | "plate" | "fleetGroup" | "source" | "eventSource" | "measuredSince"> {
   const noIncidents = { harshBraking: 0, harshAcceleration: 0, harshCornering: 0, speeding: 0 };
   if (!stats || stats.samples === 0) {
@@ -218,7 +235,7 @@ export function summarize(
   const per100 = (n: number) => round1((n / stats.distanceKm) * 100);
 
   const perHour = scoring === "per_hour";
-  const speeding = perHour ? velocityScore(stats.speeding, hours, "speeding") : scoreFromRate(per100(stats.speeding));
+  const speeding = speedingScore ?? (perHour ? velocityScore(stats.speeding, hours, "speeding") : scoreFromRate(per100(stats.speeding)));
   const harsh = detectable
     ? {
         harshBraking: perHour ? velocityScore(stats.harshBraking, hours, "braking") : scoreFromRate(per100(stats.harshBraking)),
@@ -293,13 +310,19 @@ function pairsCte(segments: readonly Segment[]) {
     )`;
 }
 
-const isBraking = sql`dt > 0 and dt <= ${MAX_DENSE_GAP_S} and p_speed - speed >= ${MIN_SPEED_CHANGE_KMH}
-  and (p_speed - speed) / 3.6 / dt >= ${HARSH_BRAKING_MS2}`;
-const isAcceleration = sql`dt > 0 and dt <= ${MAX_DENSE_GAP_S} and speed - p_speed >= ${MIN_SPEED_CHANGE_KMH}
-  and (speed - p_speed) / 3.6 / dt >= ${HARSH_ACCELERATION_MS2}`;
-const isCornering = sql`dt > 0 and dt <= ${MAX_DENSE_GAP_S} and speed >= ${MIN_CORNERING_SPEED_KMH}
-  and p_speed >= ${MIN_CORNERING_SPEED_KMH}
-  and ((speed + p_speed) / 2.0 / 3.6) * radians(angle_delta) / dt >= ${HARSH_CORNERING_MS2}`;
+/** The three harsh events, as conditions on a pair of consecutive reports (`t`); `calibrated` for the app's own thresholds. */
+function harshRules(calibrated: boolean) {
+  const limit = calibrated ? CALIBRATED : { braking: HARSH_BRAKING_MS2, acceleration: HARSH_ACCELERATION_MS2, cornering: HARSH_CORNERING_MS2 };
+  const gap = sql`dt >= ${MIN_REPORT_GAP_S} and dt <= ${MAX_DENSE_GAP_S}`;
+  return {
+    braking: sql`${gap} and p_speed - speed >= ${MIN_SPEED_CHANGE_KMH} and (p_speed - speed) / 3.6 / dt >= ${limit.braking}`,
+    acceleration: sql`${gap} and speed - p_speed >= ${MIN_SPEED_CHANGE_KMH} and (speed - p_speed) / 3.6 / dt >= ${limit.acceleration}`,
+    cornering: sql`${gap} and speed >= ${MIN_CORNERING_SPEED_KMH} and p_speed >= ${MIN_CORNERING_SPEED_KMH}
+      and ((speed + p_speed) / 2.0 / 3.6) * radians(angle_delta) / dt >= ${limit.cornering}`,
+    /** Hits of one kind closer than this are one manoeuvre; below zero every hit counts. */
+    sameManoeuvre: sql.raw(`interval '${calibrated ? CALIBRATED.sameManoeuvreS : -1} seconds'`),
+  };
+}
 
 /** One device's own numbers over a window (the device is the key). */
 export async function queryStats(deviceIds: string[], from: Date, to: Date, speedLimitKmh: number): Promise<Map<string, RawStats>> {
@@ -310,8 +333,9 @@ export async function queryStats(deviceIds: string[], from: Date, to: Date, spee
 }
 
 /** The numbers of each key (a vehicle) over its segments, which together make up its history whatever devices it carried. */
-export async function queryStatsForSegments(segments: readonly Segment[], speedLimitKmh: number): Promise<Map<string, RawStats>> {
+export async function queryStatsForSegments(segments: readonly Segment[], speedLimitKmh: number, calibrated = false): Promise<Map<string, RawStats>> {
   if (segments.length === 0) return new Map();
+  const rules = harshRules(calibrated);
   const plausible = sql`seg_km / (dt / 3600.0) < ${MAX_PLAUSIBLE_KMH}`;
 
   const { rows } = await db.execute<{
@@ -353,15 +377,26 @@ export async function queryStatsForSegments(segments: readonly Segment[], speedL
              count(*)::int as samples,
              coalesce(sum(case when dt > 0 and dt <= ${MAX_TRACKED_GAP_S} and ${plausible} then seg_km end), 0)::float as km,
              coalesce(sum(case when dt > 0 and dt <= ${MAX_DENSE_GAP_S} and ${plausible} then seg_km end), 0)::float as dense_km,
-             coalesce(sum(case when speed > ${MOVING_SPEED_KMH} and dt > 0 and dt <= ${MAX_TRACKED_GAP_S} then dt end), 0)::float as moving_s,
-             (count(*) filter (where ${isBraking}))::int as braking,
-             (count(*) filter (where ${isAcceleration}))::int as acceleration,
-             (count(*) filter (where ${isCornering}))::int as cornering
+             coalesce(sum(case when speed > ${MOVING_SPEED_KMH} and dt > 0 and dt <= ${MAX_TRACKED_GAP_S} then dt end), 0)::float as moving_s
       from t
       group by key
+    ), hits as (
+      select key, ts, 'b' as kind from t where ${rules.braking}
+      union all select key, ts, 'a' from t where ${rules.acceleration}
+      union all select key, ts, 'c' from t where ${rules.cornering}
+    ), harsh as (
+      select key,
+             (count(*) filter (where kind = 'b'))::int as braking,
+             (count(*) filter (where kind = 'a'))::int as acceleration,
+             (count(*) filter (where kind = 'c'))::int as cornering
+      from (select key, ts, kind, lag(ts) over (partition by key, kind order by ts) as prev from hits) h
+      where prev is null or ts - prev > ${rules.sameManoeuvre}
+      group by key
     )
-    select a.*, coalesce(runs.speeding, 0) as speeding, coalesce(trips.trips, 0) as trips
+    select a.*, coalesce(harsh.braking, 0) as braking, coalesce(harsh.acceleration, 0) as acceleration, coalesce(harsh.cornering, 0) as cornering,
+           coalesce(runs.speeding, 0) as speeding, coalesce(trips.trips, 0) as trips
     from agg a
+    left join harsh on harsh.key = a.key
     left join runs on runs.key = a.key
     left join trips on trips.key = a.key
   `);
@@ -382,6 +417,12 @@ export async function queryStatsForSegments(segments: readonly Segment[], speedL
       },
     ]),
   );
+}
+
+/** The speeding score from the share of the time over the limit of the road; undefined when too little of it was on a known road. */
+export function speedingShareScore(road: { overS: number; knownS: number } | undefined): number | undefined {
+  if (!road || road.knownS < MIN_KNOWN_FOR_SHARE_S) return undefined;
+  return Math.max(0, Math.min(100, Math.round(100 - SPEEDING_POINTS_PER_PCT * ((100 * road.overS) / road.knownS))));
 }
 
 /** Harsh-driving events the device itself reported (Teltonika Green Driving, AVL 253: 1 acceleration, 2 braking, 3 cornering). */
@@ -554,15 +595,18 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
     byLimit.set(limit, [...(byLimit.get(limit) ?? []), seg]);
   }
   const statsByVehicle = new Map<string, RawStats>();
-  for (const stats of await Promise.all([...byLimit].map(([limit, segs]) => queryStatsForSegments(segs, limit)))) {
+  // The app judges with its calibrated rules and its own detection; the public API keeps the original ones.
+  const calibrated = !!query.useRoadLimits;
+  for (const stats of await Promise.all([...byLimit].map(([limit, segs]) => queryStatsForSegments(segs, limit, calibrated)))) {
     for (const [key, value] of stats) statsByVehicle.set(key, value);
   }
 
   // Velocity's method counts the events the DEVICE detects: where a tracker measures them itself (Green Driving switched on), its own
   // events replace the ones found in the GPS, over the hours since it started (never over hours it was not measuring). A vehicle that
   // carried several devices in the window keeps the GPS numbers: there is no single device whose own count could stand for it.
+  // Not in the app's calibrated rules: the trackers' factory thresholds count many times what Velocity's accelerometers do.
   const measuredSince = new Map<string, Date>();
-  if (scoring === "per_hour") {
+  if (scoring === "per_hour" && !calibrated) {
     const deviceIds = [...new Set(segments.map((seg) => seg.deviceId))];
     const measuring = new Map(
       (
@@ -617,7 +661,7 @@ export async function getDrivingStyle(query: DrivingStyleQuery): Promise<Driving
     source: "onetrack" as const,
     eventSource: measuredSince.has(v.id) ? ("device" as const) : ("gps" as const),
     measuredSince: measuredSince.get(v.id)?.toISOString() ?? null,
-    ...summarize(statsByVehicle.get(v.id), scoring),
+    ...summarize(statsByVehicle.get(v.id), scoring, undefined, roadComplete ? speedingShareScore(roadTotals?.get(v.id)) : undefined),
   }));
 
   const closed = exactWindow && Date.now() - to.getTime() > CLOSED_WINDOW_AFTER_MS;
@@ -660,7 +704,7 @@ export async function getVehicleIncidents(
 ): Promise<DrivingIncident[]> {
   const to = new Date();
   const from = new Date(to.getTime() - days * 24 * 60 * 60 * 1000);
-  return getIncidentsBetween(windows, from, to, speedLimitKmh, { roadOf });
+  return getIncidentsBetween(windows, from, to, speedLimitKmh, { roadOf, calibrated: roadOf !== undefined });
 }
 
 /**
@@ -672,9 +716,14 @@ export async function getIncidentsBetween(
   from: Date,
   to: Date,
   speedLimitKmh: number,
-  options: { roadOf?: string; harsh?: boolean } = {},
+  options: { roadOf?: string; harsh?: boolean; calibrated?: boolean } = {},
 ): Promise<DrivingIncident[]> {
-  const { roadOf, harsh = true } = options;
+  const { roadOf, harsh = true, calibrated = false } = options;
+  const rules = harshRules(calibrated);
+  /** One kind of harsh event, each manoeuvre once. */
+  const once = (select: SQL) => sql`select type, ts, lat, lng, from_speed, speed, angle_delta from (
+    select e.*, lag(ts) over (order by ts) as prev from (${select}) e
+  ) m where prev is null or ts - prev > ${rules.sameManoeuvre}`;
   const segments = clipWindows(windows, from, to).map((w) => ({ key: "vehicle", deviceId: w.deviceId, from: w.from, to: w.to ?? to }));
   if (segments.length === 0) return [];
   const since = roadOf ? await roadStatsSince() : null;
@@ -683,9 +732,9 @@ export async function getIncidentsBetween(
   const branches = [
     ...(harsh
       ? [
-          sql`select 'harshBraking' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${isBraking}`,
-          sql`select 'harshAcceleration' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${isAcceleration}`,
-          sql`select 'harshCornering' as type, ts, lat, lng, null::integer as from_speed, speed, angle_delta::float from t where ${isCornering}`,
+          once(sql`select 'harshBraking' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${rules.braking}`),
+          once(sql`select 'harshAcceleration' as type, ts, lat, lng, p_speed as from_speed, speed, null::float as angle_delta from t where ${rules.acceleration}`),
+          once(sql`select 'harshCornering' as type, ts, lat, lng, null::integer as from_speed, speed, angle_delta::float as angle_delta from t where ${rules.cornering}`),
         ]
       : []),
     ...(byRoad ? [] : [sql`select 'speeding' as type, ts, lat, lng, null::integer as from_speed, speed, null::float as angle_delta from peaks`]),
@@ -782,9 +831,9 @@ export interface TrendDay {
 const trendCache = new Map<string, { expiresAt: number; value: TrendDay[] }>();
 
 /**
- * How a vehicle's score went day by day over the last `days` days (today included), worked out as the period's score is: Velocity's
- * formula, the device's own harsh events where it measures them, and speeding by the limit of each road once the stored stretches cover
- * the period. One pass over the positions, grouped by day.
+ * How a vehicle's score went day by day over the last `days` days (today included), worked out as the period's score is in the app:
+ * Velocity's formula with the calibrated rules, and speeding by the share of the time over the limit of each road once the stored totals
+ * cover the period. One pass over the positions, grouped by day.
  */
 export async function getVehicleTrend(
   vehicle: { id: string; deviceId: string | null; speedLimitKmh: number | null },
@@ -807,33 +856,17 @@ export async function getVehicleTrend(
     const end = new Date(Math.min(startOfRomeDay(addDays(day, 1)).getTime() - 1, now.getTime()));
     return clipWindows(windows, start, end).map((w) => ({ key: day, deviceId: w.deviceId, from: w.from, to: w.to ?? end }));
   });
-  const stats = await queryStatsForSegments(segments, limit);
+  const stats = await queryStatsForSegments(segments, limit, true);
 
-  // Where the tracker measures harsh events itself (Green Driving), its own count stands for the days it was measuring from the start.
-  const deviceIds = [...new Set(segments.map((seg) => seg.deviceId))];
-  const measuring = new Map(
-    deviceIds.length === 0
-      ? []
-      : (
-          await db
-            .select({ id: devices.id, since: devices.greenDrivingSince })
-            .from(devices)
-            .where(and(inArray(devices.id, deviceIds), isNotNull(devices.greenDrivingSince)))
-        ).map((row) => [row.id, row.since!] as const),
-  );
-  const byDevice = segments.filter((seg) => {
-    const since = measuring.get(seg.deviceId);
-    return since !== undefined && since <= seg.from && segments.filter((other) => other.key === seg.key).length === 1;
-  });
-  const deviceCounts = await queryGreenDrivingCountsForSegments(byDevice);
-  for (const seg of byDevice) {
-    const mine = stats.get(seg.key);
-    if (mine) stats.set(seg.key, { ...mine, denseKm: mine.distanceKm, ...(deviceCounts.get(seg.key) ?? { harshAcceleration: 0, harshBraking: 0, harshCornering: 0 }) });
-  }
-
-  // Speeding by the limit of each road, as the period's score counts it, once the stored stretches reach back to the first day.
+  // Speeding by the limit of each road, as the period's score judges it, once the stored totals reach back to the first day.
   const since = await roadStatsSince();
+  const shareByDay = new Map<string, { overS: number; knownS: number }>();
   if (since !== null && since.getTime() <= from.getTime() + 24 * 60 * 60 * 1000) {
+    for (const hour of await getRoadHours(vehicle.id, from, new Date(now.getTime() + 1))) {
+      const day = romeDay(hour.hour);
+      const sum = shareByDay.get(day) ?? { overS: 0, knownS: 0 };
+      shareByDay.set(day, { overS: sum.overS + hour.overS, knownS: sum.knownS + hour.knownS });
+    }
     const perDay = new Map<string, number>();
     for (const stretch of await getSpeedingStretches(vehicle.id, from, new Date(now.getTime() + 1))) {
       const day = romeDay(stretch.startedAt);
@@ -843,7 +876,7 @@ export async function getVehicleTrend(
   }
 
   const value = list.map((day): TrendDay => {
-    const summary = summarize(stats.get(day), "per_hour", TREND_LEAST);
+    const summary = summarize(stats.get(day), "per_hour", TREND_LEAST, speedingShareScore(shareByDay.get(day)));
     return {
       day,
       drivingHours: summary.drivingHours,

@@ -65,13 +65,13 @@ describe("GET /vehicles/:id/incidents", () => {
     const res = await get(q);
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ incidents: [{ type: "speeding" }] });
-    expect(mocks.getIncidentsBetween).toHaveBeenCalledWith(expect.any(Array), new Date("2026-12-01T10:00:00.000Z"), new Date("2026-12-01T11:00:00.000Z"), 90, { roadOf: VEHICLE, harsh: true });
+    expect(mocks.getIncidentsBetween).toHaveBeenCalledWith(expect.any(Array), new Date("2026-12-01T10:00:00.000Z"), new Date("2026-12-01T11:00:00.000Z"), 90, { roadOf: VEHICLE, harsh: true, calibrated: true });
   });
 
   it("leaves the harsh manoeuvres out for who has not got the driving style", async () => {
     mocks.getUserModules.mockResolvedValue(["historial"]);
     await get(q);
-    expect(mocks.getIncidentsBetween).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), 90, { roadOf: VEHICLE, harsh: false });
+    expect(mocks.getIncidentsBetween).toHaveBeenCalledWith(expect.anything(), expect.anything(), expect.anything(), 90, { roadOf: VEHICLE, harsh: false, calibrated: true });
   });
 
   it("refuses a bad range or vehicle and answers 404 for another client's", async () => {

@@ -187,7 +187,7 @@ export async function positionsRoutes(app: FastifyInstance): Promise<void> {
       // The harsh manoeuvres are part of the driving style: only for who has it. Speeding is on the route either way.
       const modules = request.apiKeyId ? [] : await getUserModules(request.user.userId);
       const harsh = request.apiKeyId !== undefined || modules.includes("conduccion") || modules.includes("cockpit");
-      return { incidents: await getIncidentsBetween(windows, from, to, vehicle.speedLimitKmh ?? DEFAULT_SPEED_LIMIT_KMH, { roadOf: vehicle.id, harsh }) };
+      return { incidents: await getIncidentsBetween(windows, from, to, vehicle.speedLimitKmh ?? DEFAULT_SPEED_LIMIT_KMH, { roadOf: vehicle.id, harsh, calibrated: true }) };
     },
   );
 

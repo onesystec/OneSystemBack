@@ -383,6 +383,14 @@ export async function computeStretches(windows: readonly DeviceWindow[], from: D
   return out;
 }
 
+/** A vehicle's time on known roads and over their limit, hour by hour, in a window. */
+export async function getRoadHours(vehicleId: string, from: Date, to: Date): Promise<Array<{ hour: Date; overS: number; knownS: number }>> {
+  return db
+    .select({ hour: vehicleRoadHourly.hour, overS: vehicleRoadHourly.overS, knownS: vehicleRoadHourly.knownS })
+    .from(vehicleRoadHourly)
+    .where(and(eq(vehicleRoadHourly.vehicleId, vehicleId), gte(vehicleRoadHourly.hour, floorHour(from)), lt(vehicleRoadHourly.hour, to)));
+}
+
 /** The stretches over the limit of the road of one vehicle in a window, oldest first. */
 export async function getSpeedingStretches(vehicleId: string, from: Date, to: Date): Promise<Stretch[]> {
   return db
