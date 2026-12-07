@@ -6,6 +6,7 @@ import {
   getLatestPositionsForDevices,
   getPositionHistory,
 } from "../../services/position.service.js";
+import { getVehicleTrips } from "../../services/trips.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
 import { getVehicleForOrg, listVehiclesForOrg } from "../../services/vehicle.service.js";
 import { requireAuth, requireModule } from "../middlewares/auth.middleware.js";
@@ -15,6 +16,12 @@ const historyQuerySchema = z.object({
   to: z.coerce.date().optional(),
   limit: z.coerce.number().int().positive().max(5000).optional(),
   maxPoints: z.coerce.number().int().min(2).max(5000).optional(),
+});
+
+const MAX_TRIPS_RANGE_MS = 200 * 24 * 60 * 60 * 1000;
+const tripsQuerySchema = z.object({
+  from: z.coerce.date(),
+  to: z.coerce.date().optional(),
 });
 
 const eventsQuerySchema = z.object({
@@ -106,6 +113,40 @@ export async function positionsRoutes(app: FastifyInstance): Promise<void> {
       if (windows.length === 0) return reply.code(404).send({ error: "Vehicle has no device assigned" });
 
       return getPositionHistory({ windows, ...parsed.data });
+    },
+  );
+
+  app.get(
+    "/vehicles/:id/trips",
+    {
+      // The trips of the route history: what the Storico lists beside the route.
+      preHandler: requireModule("historial"),
+      schema: {
+        tags: ["Positions"],
+        summary: "Viajes de un vehículo en un rango de fechas: salida, llegada, duración, distancia y velocidades",
+        security: AUTH,
+        querystring: {
+          type: "object",
+          required: ["from"],
+          properties: {
+            from: { type: "string", format: "date-time", description: "ISO 8601, inclusive" },
+            to: { type: "string", format: "date-time", description: "ISO 8601, inclusive; por defecto, ahora" },
+          },
+        },
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = tripsQuerySchema.safeParse(request.query);
+      if (!parsed.success || !z.string().uuid().safeParse(id).success) return reply.code(400).send({ error: "Invalid vehicle or range" });
+      if (parsed.data.to && parsed.data.to.getTime() - parsed.data.from.getTime() > MAX_TRIPS_RANGE_MS) {
+        return reply.code(400).send({ error: "The range is too long: 200 days at most" });
+      }
+
+      const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
+      if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+      const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
+      return { trips: await getVehicleTrips(windows, parsed.data.from, parsed.data.to) };
     },
   );
 

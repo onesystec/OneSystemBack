@@ -232,7 +232,7 @@ export interface DeviceWindow {
 const EPOCH = new Date(0);
 
 /** The rows of these windows within `from`..`to`: for each window, that device's rows in the part of the window that falls in the range. */
-function windowsCondition(
+export function windowsCondition(
   windows: readonly DeviceWindow[],
   columns: { deviceId: AnyColumn; ts: AnyColumn },
   from?: Date,
