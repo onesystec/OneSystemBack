@@ -8,6 +8,8 @@ export interface JwtPayload {
   viewAs?: true;
   /** Only on the short-lived token OneSystec gets to manage a client's account: orgId is the client's, and everything may be changed (each change is logged). */
   actingAs?: true;
+  /** Only on the read-only token GMNL Logistic gets (POST /auth/gmnl): like viewAs, but it is not one of OneSystec's people. */
+  gmnl?: true;
   /** The session (user_sessions row) this token belongs to; "sign out" and a stolen refresh token end it. Absent on view-only tokens. */
   sid?: string;
   /** Added by the signer: every login token expires (those from before sessions existed never did, and are refused). */

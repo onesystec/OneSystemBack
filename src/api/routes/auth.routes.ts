@@ -30,6 +30,8 @@ import {
   type SessionClient,
 } from "../../services/userSession.service.js";
 import { requireAuth } from "../middlewares/auth.middleware.js";
+import { env } from "../../config/env.js";
+import { clavesGmnl, cuentaGmnl, SESION_GMNL, verificarPase } from "../../services/gmnlVista.js";
 import { clientAddress, rateLimitLogin, rateLimitQrAction, rateLimitQrPoll, rateLimitQrStart, rateLimitSecondFactor } from "../middlewares/loginRateLimit.js";
 import { approveQrLogin, claimQrLogin, denyQrLogin, inspectQrLogin, QR_LOGIN_TTL_MS, startQrLogin } from "../../services/qrLogin.service.js";
 
@@ -476,6 +478,24 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     },
   );
 
+  // GMNL Logistic shows OneTrack inside its own app, read-only: its signed pass becomes a view-only token (see services/gmnlVista.ts).
+  app.post<{ Body: { pase?: unknown } }>(
+    "/auth/gmnl",
+    // No login rate limit: a pass cannot be guessed (HMAC), and every GMNL page load is one call that must not count as a failed login.
+    { schema: { tags: ["Auth"], summary: "Vista de solo lectura para GMNL Logistic (pase firmado por GMNL)", hide: true } },
+    async (request, reply) => {
+      const pase = verificarPase(request.body?.pase, clavesGmnl(env.GMNL_VISTA_KEY));
+      if (!pase) return reply.code(401).send({ error: "Acceso desde GMNL inválido o caducado" });
+      const cuenta = await cuentaGmnl(pase.email, env.GMNL_VISTA_ORG_ID);
+      if (!cuenta) return reply.code(404).send({ error: "No hay una cuenta de OneTrack para GMNL (falta GMNL_VISTA_ORG_ID)" });
+      const token = app.jwt.sign(
+        { userId: cuenta.userId, orgId: cuenta.orgId, role: "admin", allowedArea: null, viewAs: true, gmnl: true },
+        { expiresIn: SESION_GMNL },
+      );
+      return { token };
+    },
+  );
+
   app.get(
     "/me",
     {
@@ -490,6 +510,11 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       const me = await getCurrentUser(request.user.userId);
       if (!me) return reply.code(404).send({ error: "User not found" });
       const isPlatform = await isPlatformUser(me.userId);
+      // GMNL Logistic: the account, read-only (the app hides every change, like OneSystec looking at a client).
+      if (request.user.gmnl) {
+        const org = await getOrganizationBrief(request.user.orgId);
+        if (org) return { ...me, role: "admin" as const, orgId: org.id, orgName: org.name, orgLogo: org.logo, isPlatform: false, viewingAs: { orgId: org.id, orgName: org.name }, gmnl: true };
+      }
       // OneSystec looking at a client: the account answers as that client's, and says so.
       if ((request.user.viewAs || request.user.actingAs) && isPlatform) {
         const org = await getOrganizationBrief(request.user.orgId);
