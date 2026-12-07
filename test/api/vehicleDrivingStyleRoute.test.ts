@@ -4,6 +4,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 const mocks = vi.hoisted(() => ({
   getUserModules: vi.fn(),
   getDrivingStyle: vi.fn(),
+  getVehicleTrend: vi.fn(),
   getVehicleForOrg: vi.fn(),
   isPlatformUser: vi.fn(),
   owningOrgOf: vi.fn(),
@@ -16,6 +17,7 @@ vi.mock("../../src/services/userModules.service.js", async (importOriginal) => (
 vi.mock("../../src/services/drivingStyle.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/drivingStyle.service.js")>()),
   getDrivingStyle: mocks.getDrivingStyle,
+  getVehicleTrend: mocks.getVehicleTrend,
 }));
 vi.mock("../../src/services/vehicle.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/vehicle.service.js")>()),
@@ -75,5 +77,29 @@ describe("GET /vehicles/:id/driving-style", () => {
   it("answers 404 for a vehicle that is not the caller's", async () => {
     mocks.getVehicleForOrg.mockResolvedValue(undefined);
     expect((await get()).statusCode).toBe(404);
+  });
+});
+
+describe("GET /vehicles/:id/driving-style/trend", () => {
+  const trend = (headers = login(), id = VEHICLE) => app.inject({ method: "GET", url: `/vehicles/${id}/driving-style/trend?days=7`, headers });
+
+  it("answers the days of that vehicle, on its owning client for OneSystec", async () => {
+    mocks.getVehicleTrend.mockResolvedValue([{ day: "2026-12-07" }]);
+    const res = await trend();
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ days: [{ day: "2026-12-07" }] });
+    expect(mocks.getVehicleTrend).toHaveBeenCalledWith({ id: VEHICLE }, 7, 120);
+    mocks.isPlatformUser.mockResolvedValue(true);
+    mocks.owningOrgOf.mockResolvedValue("org-client");
+    await trend(login("admin"));
+    expect(mocks.getVehicleForOrg).toHaveBeenLastCalledWith("org-client", VEHICLE, null);
+  });
+
+  it("needs the Conducción section and the caller's vehicle", async () => {
+    mocks.getUserModules.mockResolvedValue(["historial"]);
+    expect((await trend()).statusCode).toBe(403);
+    mocks.getUserModules.mockResolvedValue(["conduccion"]);
+    mocks.getVehicleForOrg.mockResolvedValue(undefined);
+    expect((await trend()).statusCode).toBe(404);
   });
 });

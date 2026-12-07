@@ -24,7 +24,7 @@ vi.mock("../../src/services/vehicle.service.js", () => ({ listVehiclesForOrg: as
 const clientModule = (await import("../../src/db/client.js")) as unknown as { __pg: PGlite };
 const pg = clientModule.__pg;
 const { recomputeRoadStats, getRoadTotals, daysWithoutRoadStats } = await import("../../src/services/roadDriving.service.js");
-const { getDrivingStyle, getIncidentsBetween, getVehicleIncidents, clearDrivingStyleCache } = await import("../../src/services/drivingStyle.service.js");
+const { getDrivingStyle, getIncidentsBetween, getVehicleIncidents, getVehicleTrend, clearDrivingStyleCache } = await import("../../src/services/drivingStyle.service.js");
 
 // The A22 at Bolzano: 110 km/h for cars.
 const A22 = { lat: 46.491375, lng: 11.3591755 };
@@ -50,6 +50,7 @@ beforeAll(async () => {
   await pg.exec(`
     create table positions (device_id uuid not null, ts timestamptz not null, lat double precision not null, lng double precision not null, speed integer not null, angle integer not null);
     create table vehicles (id uuid primary key, device_id uuid);
+    create table devices (id uuid primary key, green_driving_since timestamptz);
     create table vehicle_device_assignments (vehicle_id uuid not null, device_id uuid not null, from_ts timestamptz not null, to_ts timestamptz);
     create table toll_plazas (id uuid primary key, osm_key text, name text, operator text, lat double precision, lng double precision, points jsonb default '[]');
     insert into vehicles (id, device_id) values ('${VEH_FAST}', '${DEV_FAST}'), ('${VEH_SLOW}', '${DEV_SLOW}');
@@ -177,5 +178,31 @@ describe("Stile di guida with the stored totals", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+describe("the trend of a vehicle's score", () => {
+  const vehicle = { id: VEH_FAST, deviceId: DEV_FAST, speedLimitKmh: null };
+  const now = new Date("2026-12-03T18:00:00Z");
+
+  it("has each of the last days, scored when there was enough driving to judge", async () => {
+    // 40 minutes of steady, gentle driving on the 3rd.
+    await drive(DEV_FAST, new Date("2026-12-03T08:00:00Z"), 481, 100);
+    clearDrivingStyleCache();
+    const trend = await getVehicleTrend(vehicle, 3, 120, now);
+    expect(trend.map((d) => d.day)).toEqual(["2026-12-01", "2026-12-02", "2026-12-03"]);
+    expect(trend[0]!.scores).toBeNull(); // only 5 minutes that day: too little to judge
+    expect(trend[1]).toMatchObject({ drivingHours: 0, distanceKm: 0, scores: null });
+    expect(trend[2]!.drivingHours).toBeCloseTo(0.7, 1);
+    expect(trend[2]!.scores).toMatchObject({ overall: 100, speeding: 100 }); // no stored stretch over the limit that day
+  });
+
+  it("counts the speeding of each day by the stretches over the limit of the road", async () => {
+    await pg.exec(`insert into vehicle_speeding_stretches values ('${VEH_FAST}', '2026-12-03T08:10:00Z', 46.49, 11.36, 125, 110, 30)`);
+    clearDrivingStyleCache();
+    const day = (await getVehicleTrend(vehicle, 1, 120, now))[0]!;
+    expect(day.day).toBe("2026-12-03");
+    expect(day.scores!.speeding).toBeLessThan(100);
+    await pg.exec("delete from vehicle_speeding_stretches where started_at = '2026-12-03T08:10:00Z'");
   });
 });

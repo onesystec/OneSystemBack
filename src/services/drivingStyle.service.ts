@@ -1,6 +1,7 @@
 import { inArray, isNotNull, and, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { devices } from "../db/schema/index.js";
+import { addDays, romeDay, startOfRomeDay } from "./dailyKm.service.js";
 import type { DeviceWindow } from "./position.service.js";
 import { clipWindows, getAssignmentWindows } from "./vehicleAssignment.service.js";
 import { computeStretches, getRoadTotals, getSpeedingStretches, roadStatsSince, summarizeRoad, type RoadSummary } from "./roadDriving.service.js";
@@ -173,6 +174,8 @@ const round1 = (n: number) => Math.round(n * 10) / 10;
 export function summarize(
   stats: RawStats | undefined,
   scoring: VehicleDrivingStyle["scoring"] = "per_100km",
+  /** How little driving is too little to score (a single day of the trend is judged with less than a whole period). */
+  least: { hours: number; km: number } = { hours: VELOCITY_METHOD.minHours, km: MIN_DISTANCE_KM },
 ): Omit<VehicleDrivingStyle, "vehicleId" | "name" | "plate" | "fleetGroup" | "source" | "eventSource" | "measuredSince"> {
   const noIncidents = { harshBraking: 0, harshAcceleration: 0, harshCornering: 0, speeding: 0 };
   if (!stats || stats.samples === 0) {
@@ -192,7 +195,7 @@ export function summarize(
   const detectable = stats.distanceKm === 0 || stats.denseKm / stats.distanceKm >= MIN_DENSE_SHARE;
 
   const hours = stats.movingSeconds / 3600;
-  const tooShort = scoring === "per_hour" ? hours < VELOCITY_METHOD.minHours : stats.distanceKm < MIN_DISTANCE_KM;
+  const tooShort = scoring === "per_hour" ? hours < least.hours : stats.distanceKm < least.km;
   if (tooShort) {
     // Too short to score — but the raw counts are still returned, so a caller can add up many
     // short stretches and score the total with the same formula.
@@ -425,6 +428,7 @@ const cache = new Map<string, { expiresAt: number; value: VehicleDrivingStyle[] 
 
 /** Forget the finished numbers (a vehicle's own speed limit changed: every window it is in would show the old one). */
 export function clearDrivingStyleCache(): void {
+  trendCache.clear();
   cache.clear();
 }
 
@@ -761,4 +765,101 @@ export async function getIncidentsBetween(
   if (fromRoads.length === 0) return found;
   // The harsh events are the newest MAX_INCIDENTS of them; with the stretches over the limit of the road in, the list is cut again.
   return [...found, ...fromRoads].sort((a, b) => a.ts.getTime() - b.ts.getTime()).slice(-MAX_INCIDENTS);
+}
+
+/** The least driving a single day of the trend is scored with: the whole period needs hours, a day only enough not to be noise. */
+const TREND_LEAST = { hours: 0.5, km: 10 };
+
+export interface TrendDay {
+  /** YYYY-MM-DD, Italian time. */
+  day: string;
+  drivingHours: number;
+  distanceKm: number;
+  /** The day's scores; null for a day with too little driving to judge (or none). */
+  scores: Pick<DrivingScores, "overall" | "speeding" | "harshBraking" | "harshAcceleration" | "harshCornering"> | null;
+}
+
+const trendCache = new Map<string, { expiresAt: number; value: TrendDay[] }>();
+
+/**
+ * How a vehicle's score went day by day over the last `days` days (today included), worked out as the period's score is: Velocity's
+ * formula, the device's own harsh events where it measures them, and speeding by the limit of each road once the stored stretches cover
+ * the period. One pass over the positions, grouped by day.
+ */
+export async function getVehicleTrend(
+  vehicle: { id: string; deviceId: string | null; speedLimitKmh: number | null },
+  days: number,
+  speedLimitKmh: number,
+  now = new Date(),
+): Promise<TrendDay[]> {
+  const limit = vehicle.speedLimitKmh ?? speedLimitKmh;
+  const today = romeDay(now);
+  const first = addDays(today, -(days - 1));
+  const key = `${vehicle.id}|${first}|${today}|${limit}`;
+  const cached = trendCache.get(key);
+  if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+  const list = Array.from({ length: days }, (_, i) => addDays(first, i));
+  const from = startOfRomeDay(first);
+  const windows = (await getAssignmentWindows([vehicle.id])).get(vehicle.id) ?? (vehicle.deviceId ? [{ deviceId: vehicle.deviceId, from: new Date(0), to: null }] : []);
+  const segments: Segment[] = list.flatMap((day) => {
+    const start = startOfRomeDay(day);
+    const end = new Date(Math.min(startOfRomeDay(addDays(day, 1)).getTime() - 1, now.getTime()));
+    return clipWindows(windows, start, end).map((w) => ({ key: day, deviceId: w.deviceId, from: w.from, to: w.to ?? end }));
+  });
+  const stats = await queryStatsForSegments(segments, limit);
+
+  // Where the tracker measures harsh events itself (Green Driving), its own count stands for the days it was measuring from the start.
+  const deviceIds = [...new Set(segments.map((seg) => seg.deviceId))];
+  const measuring = new Map(
+    deviceIds.length === 0
+      ? []
+      : (
+          await db
+            .select({ id: devices.id, since: devices.greenDrivingSince })
+            .from(devices)
+            .where(and(inArray(devices.id, deviceIds), isNotNull(devices.greenDrivingSince)))
+        ).map((row) => [row.id, row.since!] as const),
+  );
+  const byDevice = segments.filter((seg) => {
+    const since = measuring.get(seg.deviceId);
+    return since !== undefined && since <= seg.from && segments.filter((other) => other.key === seg.key).length === 1;
+  });
+  const deviceCounts = await queryGreenDrivingCountsForSegments(byDevice);
+  for (const seg of byDevice) {
+    const mine = stats.get(seg.key);
+    if (mine) stats.set(seg.key, { ...mine, denseKm: mine.distanceKm, ...(deviceCounts.get(seg.key) ?? { harshAcceleration: 0, harshBraking: 0, harshCornering: 0 }) });
+  }
+
+  // Speeding by the limit of each road, as the period's score counts it, once the stored stretches reach back to the first day.
+  const since = await roadStatsSince();
+  if (since !== null && since.getTime() <= from.getTime() + 24 * 60 * 60 * 1000) {
+    const perDay = new Map<string, number>();
+    for (const stretch of await getSpeedingStretches(vehicle.id, from, new Date(now.getTime() + 1))) {
+      const day = romeDay(stretch.startedAt);
+      perDay.set(day, (perDay.get(day) ?? 0) + 1);
+    }
+    for (const [day, mine] of stats) stats.set(day, { ...mine, speeding: perDay.get(day) ?? 0 });
+  }
+
+  const value = list.map((day): TrendDay => {
+    const summary = summarize(stats.get(day), "per_hour", TREND_LEAST);
+    return {
+      day,
+      drivingHours: summary.drivingHours,
+      distanceKm: summary.distanceKm,
+      scores: summary.scores
+        ? {
+            overall: summary.scores.overall,
+            speeding: summary.scores.speeding,
+            harshBraking: summary.scores.harshBraking,
+            harshAcceleration: summary.scores.harshAcceleration,
+            harshCornering: summary.scores.harshCornering,
+          }
+        : null,
+    };
+  });
+  if (trendCache.size >= CACHE_MAX_ENTRIES) trendCache.delete(trendCache.keys().next().value!);
+  trendCache.set(key, { expiresAt: Date.now() + CACHE_TTL_MS, value });
+  return value;
 }

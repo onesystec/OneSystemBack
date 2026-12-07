@@ -5,6 +5,7 @@ import {
   DRIVING_RULES,
   getDrivingStyle,
   getVehicleIncidents,
+  getVehicleTrend,
 } from "../../services/drivingStyle.service.js";
 import { getUserModules } from "../../services/userModules.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
@@ -103,6 +104,26 @@ export async function drivingStyleRoutes(app: FastifyInstance): Promise<void> {
         includeTolls: !request.apiKeyId && (await getUserModules(request.user.userId)).includes("peajes"),
       });
       return { ...result, rules: DRIVING_RULES };
+    },
+  );
+
+  app.get(
+    "/vehicles/:id/driving-style/trend",
+    {
+      schema: {
+        tags: ["Driving"],
+        summary: "Cómo fue el puntaje de un vehículo día por día",
+        security: AUTH,
+        querystring: queryDoc,
+      },
+    },
+    async (request, reply) => {
+      const { id } = request.params as { id: string };
+      const parsed = query.safeParse(request.query);
+      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+      const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
+      if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+      return { days: await getVehicleTrend(vehicle, parsed.data.days, parsed.data.speedLimit) };
     },
   );
 
