@@ -5,6 +5,7 @@ import type { ModuleKey } from "../../services/modules.js";
 import { isSessionRevoked } from "../../services/userSession.service.js";
 import type { JwtPayload } from "../types.js";
 import { getUserModules } from "../../services/userModules.service.js";
+import { METODOS_LECTURA } from "../../services/gmnlPase.js";
 
 // Vehicle-data reads that existing integrations already call with an API key before /v1
 // existed. Read-only and deprecated: new integrations should use /v1, and this list should
@@ -33,6 +34,11 @@ const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
 /** Refuses any change made with a view-only token. Called by every route that verifies a login token itself. */
 export async function rejectViewOnlyWrites(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  // GMNL Logistic only reads: it is not one of OneSystec's people, so the platform check below does not apply to it.
+  if (request.user?.gmnl) {
+    if (!METODOS_LECTURA.has(request.method)) await reply.code(403).send({ error: "Vista de solo lectura desde GMNL: aquí no se pueden hacer cambios" });
+    return;
+  }
   if (!request.user?.viewAs && !request.user?.actingAs) return;
   // The token is only good while its holder is still one of OneSystec's people.
   if (!(await isPlatformUser(request.user.userId))) {
