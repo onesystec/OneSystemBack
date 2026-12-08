@@ -122,23 +122,25 @@ export async function sendAlertDigest(to: string, orgName: string, alerts: Alert
   }
 }
 
-const REPORT_COPY: Record<Language, { subject: (title: string, period: string) => string; body: (title: string, period: string, rows: number) => string; footer: string }> = {
+const REPORT_COPY: Record<Language, { subject: (title: string, period: string) => string; body: (title: string, period: string, rows: number) => string; footer: string; automatic: string }> = {
   es: {
     subject: (title, period) => `${title} · ${period}`,
     body: (title, period, rows) => `Adjunto va el informe «${title}» del ${period} (${rows} filas), en Excel.`,
     footer: "Lo recibes porque lo pediste desde OneTrack.",
+    automatic: "Lo recibes porque activaste el envío automático en OneTrack. Puedes apagarlo en Informes.",
   },
   it: {
     subject: (title, period) => `${title} · ${period}`,
     body: (title, period, rows) => `In allegato il rapporto «${title}» dal ${period} (${rows} righe), in Excel.`,
     footer: "Lo ricevi perché l'hai chiesto da OneTrack.",
+    automatic: "Lo ricevi perché hai attivato l'invio automatico in OneTrack. Puoi disattivarlo in Rapporti.",
   },
 };
 
 /** A report the person asked to receive, as an Excel attachment. True only if the provider accepted the message. */
 export async function sendReportEmail(
   to: string,
-  report: { title: string; period: string; rows: number; filename: string; content: Buffer },
+  report: { title: string; period: string; rows: number; filename: string; content: Buffer; automatic?: boolean },
   language: Language = DEFAULT_LANGUAGE,
 ): Promise<boolean> {
   if (!resend || !env.AUTH_EMAIL_FROM) return false;
@@ -151,7 +153,7 @@ export async function sendReportEmail(
       html: `
         <div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;color:#334155;font-size:14px;">
           <p>${escapeHtml(copy.body(report.title, report.period, report.rows))}</p>
-          <p style="color:#94a3b8;font-size:12px;">${escapeHtml(copy.footer)}</p>
+          <p style="color:#94a3b8;font-size:12px;">${escapeHtml(report.automatic ? copy.automatic : copy.footer)}</p>
         </div>`,
       attachments: [{ filename: report.filename, content: report.content }],
     });

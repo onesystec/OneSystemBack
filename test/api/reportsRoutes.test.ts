@@ -10,6 +10,13 @@ const mocks = vi.hoisted(() => ({
   findUserById: vi.fn(),
   canEmailLoginCodes: vi.fn(),
   sendReportEmail: vi.fn(),
+  listSchedules: vi.fn(),
+  setSchedule: vi.fn(),
+}));
+vi.mock("../../src/services/reportSchedule.service.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/services/reportSchedule.service.js")>()),
+  listSchedules: mocks.listSchedules,
+  setSchedule: mocks.setSchedule,
 }));
 vi.mock("../../src/services/vehicle.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/vehicle.service.js")>()),
@@ -153,5 +160,33 @@ describe("POST /reports/:type/email", () => {
     mocks.findUserById.mockResolvedValue({ id: "u-other", email: "me@example.com" });
     mocks.sendReportEmail.mockResolvedValue(false);
     expect((await send()).statusCode).toBe(502);
+  });
+});
+
+describe("automatic reports", () => {
+  const put = (type: string, frequency: string, headers = login()) => app.inject({ method: "PUT", url: `/reports/${type}/schedule`, headers, payload: { frequency } });
+
+  it("lists what the person receives, and turns one on or off for themselves", async () => {
+    mocks.canEmailLoginCodes.mockReturnValue(true);
+    mocks.findUserById.mockResolvedValue({ id: "u-rep", email: "me@example.com" });
+    mocks.listSchedules.mockResolvedValue([{ type: "uso-diario", frequency: "weekly" }]);
+    const list = await app.inject({ method: "GET", url: "/reports/schedules", headers: login() });
+    expect(list.json()).toEqual({ available: true, to: "me@example.com", schedules: [{ type: "uso-diario", frequency: "weekly" }] });
+    expect((await put("uso-diario", "monthly")).statusCode).toBe(200);
+    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", "monthly");
+    expect((await put("uso-diario", "off")).statusCode).toBe(200);
+    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", null);
+  });
+
+  it("refuses a report that needs a point, another frequency, someone without the history and a look into a client's account", async () => {
+    mocks.canEmailLoginCodes.mockReturnValue(true);
+    expect((await put("passaggi", "weekly")).statusCode).toBe(404);
+    expect((await put("uso-diario", "hourly")).statusCode).toBe(400);
+    mocks.isPlatformUser.mockResolvedValue(true);
+    const managing = { authorization: `Bearer ${app.jwt.sign({ userId: "u-rep", orgId: "org-client", role: "admin", allowedArea: null, actingAs: true } as never)}` };
+    expect((await put("uso-diario", "weekly", managing)).statusCode).toBe(403);
+    mocks.getUserModules.mockResolvedValue(["mapa"]);
+    expect((await put("uso-diario", "weekly")).statusCode).toBe(403);
+    expect(mocks.setSchedule).not.toHaveBeenCalled();
   });
 });

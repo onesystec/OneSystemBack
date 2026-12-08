@@ -7,6 +7,7 @@ import { startAlertScheduler } from "./jobs/alertScheduler.js";
 import { startDailyKmScheduler } from "./jobs/dailyKmScheduler.js";
 import { startDriverDirectoryScheduler } from "./jobs/driverDirectoryScheduler.js";
 import { startRadiusVelocityScheduler } from "./jobs/radiusVelocityScheduler.js";
+import { startReportScheduler } from "./jobs/reportScheduler.js";
 import { startRoadDrivingScheduler } from "./jobs/roadDrivingScheduler.js";
 import { publishPosition } from "./realtime/gateway.js";
 import { dispatchPendingCommands, recordCommandResponse } from "./services/deviceCommand.service.js";
@@ -30,6 +31,7 @@ async function main() {
   startDailyKmScheduler();
   startRoadDrivingScheduler();
   startDriverDirectoryScheduler();
+  startReportScheduler();
 
   await startTcpServer({
     onIdentify: async (imei) => {

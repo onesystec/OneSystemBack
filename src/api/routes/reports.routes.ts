@@ -3,15 +3,21 @@ import { z } from "zod";
 import { findUserById } from "../../services/auth.service.js";
 import { romeDay } from "../../services/dailyKm.service.js";
 import { canEmailLoginCodes, sendReportEmail } from "../../services/email.service.js";
-import { buildReport, daysIn, MAX_FLEET_DAYS, MAX_VEHICLE_DAYS, mergeReports, REPORT_TYPES, type ReportTable, type ReportType } from "../../services/reports.service.js";
+import { daysIn, MAX_FLEET_DAYS, MAX_VEHICLE_DAYS, REPORT_TYPES, type ReportTable, type ReportType } from "../../services/reports.service.js";
 import { reportToXlsx } from "../../services/reportsExcel.js";
-import { listOrgsWithVehicles } from "../../services/vehicle.service.js";
+import { FREQUENCIES, listSchedules, SCHEDULABLE_TYPES, setSchedule } from "../../services/reportSchedule.service.js";
+import { buildScopedReport } from "../../services/reportScope.js";
 import { owningClientOfVehicle, requireAuth, requireModule, seesAllClients } from "../middlewares/auth.middleware.js";
 
 const AUTH: Array<Record<string, string[]>> = [{ bearerAuth: [] }];
 const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 /** Reports a person may have emailed to themselves in an hour. */
 const EMAILS_PER_HOUR = 10;
+
+const scheduleSchema = z.object({ frequency: z.enum(["off", ...FREQUENCIES]) });
+
+/** Only a person on their own account may have reports sent by themselves: not an API key, nor someone looking into a client's. */
+const canSchedule = (request: FastifyRequest) => canEmailLoginCodes() && !request.apiKeyId && !request.user.viewAs && !request.user.actingAs && !request.user.gmnl;
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine((value) => !Number.isNaN(new Date(`${value}T12:00:00Z`).getTime()), "not a day");
 const querySchema = z.object({
@@ -77,22 +83,10 @@ async function reportFor(request: FastifyRequest, reply: FastifyReply): Promise<
   }
   const point = lat !== undefined && lng !== undefined ? { lat, lng, radiusMeters: radius, label: place } : undefined;
   const query = { from, to, vehicleId, language: lang, point };
-  const build = (orgId: string, group: string | undefined) => buildReport(type as ReportType, { ...query, orgId, allowedArea: request.user.allowedArea, fleetGroup: group });
-
-  let report: ReportTable;
   const everyone = await seesAllClients(request);
-  if (everyone && !vehicleId) {
-    // OneSystec's overview lists every client's vehicles under the client's name: its "fleet" filter picks one client.
-    const clients = (await listOrgsWithVehicles()).filter((org) => !fleetGroup || org.name === fleetGroup);
-    const parts: Array<{ client: string; report: ReportTable }> = [];
-    // One client at a time: each report already reads several vehicles at once.
-    for (const org of clients) parts.push({ client: org.name, report: await build(org.id, undefined) });
-    report = parts.length ? mergeReports(parts, lang) : await build(request.user.orgId, fleetGroup);
-  } else {
-    // OneSystec asks for a vehicle of a client: the report is made on the client that owns it.
-    const orgId = (vehicleId && (await owningClientOfVehicle(request, vehicleId))) || request.user.orgId;
-    report = await build(orgId, everyone ? undefined : fleetGroup);
-  }
+  // OneSystec asks for a vehicle of a client: the report is made on the client that owns it.
+  const orgId = (vehicleId && (await owningClientOfVehicle(request, vehicleId))) || request.user.orgId;
+  const report = await buildScopedReport(type as ReportType, { ...query, orgId, everyone, allowedArea: request.user.allowedArea, fleetGroup });
   return { report, type: type as ReportType, from, to, lang, format };
 }
 
@@ -111,6 +105,26 @@ export async function reportsRoutes(app: FastifyInstance): Promise<void> {
     const user = canEmailLoginCodes() && !request.user.viewAs && !request.user.gmnl ? await findUserById(request.user.userId) : undefined;
     return { available: !!user, to: user?.email ?? null };
   });
+
+  app.get("/reports/schedules", { schema: { tags: ["Reports"], summary: "Los informes que llegan solos al correo de quien pregunta", security: AUTH } }, async (request) => {
+    const user = canSchedule(request) ? await findUserById(request.user.userId) : undefined;
+    return { available: !!user, to: user?.email ?? null, schedules: user ? await listSchedules(user.id) : [] };
+  });
+
+  app.put(
+    "/reports/:type/schedule",
+    { schema: { tags: ["Reports"], summary: "Activa o apaga el envío automático de un informe al propio correo", security: AUTH } },
+    async (request, reply) => {
+      const { type } = request.params as { type: string };
+      if (!(SCHEDULABLE_TYPES as readonly string[]).includes(type)) return reply.code(404).send({ error: "This report cannot be sent by itself" });
+      const parsed = scheduleSchema.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+      if (!canSchedule(request)) return reply.code(403).send({ error: "Automatic reports are not available here" });
+      const { frequency } = parsed.data;
+      await setSchedule(request.user.userId, type as ReportType, frequency === "off" ? null : frequency);
+      return { type, frequency };
+    },
+  );
 
   app.get(
     "/reports/:type",
