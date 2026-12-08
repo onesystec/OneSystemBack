@@ -5,6 +5,7 @@ import { logger } from "./config/logger.js";
 import { db } from "./db/client.js";
 import { startAlertScheduler } from "./jobs/alertScheduler.js";
 import { startDailyKmScheduler } from "./jobs/dailyKmScheduler.js";
+import { startDemoScheduler } from "./jobs/demoScheduler.js";
 import { startDriverDirectoryScheduler } from "./jobs/driverDirectoryScheduler.js";
 import { startRadiusVelocityScheduler } from "./jobs/radiusVelocityScheduler.js";
 import { startReportScheduler } from "./jobs/reportScheduler.js";
@@ -32,6 +33,7 @@ async function main() {
   startRoadDrivingScheduler();
   startDriverDirectoryScheduler();
   startReportScheduler();
+  startDemoScheduler();
 
   await startTcpServer({
     onIdentify: async (imei) => {

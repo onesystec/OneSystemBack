@@ -220,11 +220,16 @@ export interface PlatformFleet {
  * client has put it on a vehicle, and whether or not a client has claimed it yet.
  */
 export async function getPlatformFleet(): Promise<PlatformFleet> {
-  const [orgRows, vehicleRows, deviceRows] = await Promise.all([
-    db.select({ id: organizations.id, name: organizations.name, logo: organizations.logo, logoTag: organizations.logoTag }).from(organizations),
+  const [allOrgs, allVehicles, allDevices] = await Promise.all([
+    db.select({ id: organizations.id, name: organizations.name, plan: organizations.plan, logo: organizations.logo, logoTag: organizations.logoTag }).from(organizations),
     db.select().from(vehicles),
     db.select().from(devices),
   ]);
+  // The demonstration company's vehicles are invented: they do not belong on the map of real clients.
+  const demo = new Set(allOrgs.filter((org) => org.plan === "demo").map((org) => org.id));
+  const orgRows = allOrgs.filter((org) => !demo.has(org.id));
+  const vehicleRows = allVehicles.filter((v) => !demo.has(v.orgId));
+  const deviceRows = allDevices.filter((d) => !d.orgId || !demo.has(d.orgId));
   const orgName = new Map(orgRows.map((org) => [org.id, org.name]));
   const withVehicle = new Set(vehicleRows.map((v) => v.deviceId).filter((id): id is string => !!id));
 

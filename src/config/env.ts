@@ -24,6 +24,9 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value?.trim().toLowerCase() !== "false"),
+  // Switches on the demonstration company (invented vehicles and the read-only user demo@onesystec.com, see demoCompany.service.ts),
+  // with this as that user's password. Meant for app store reviewers: no client data is visible to it. Unset: nothing is created.
+  DEMO_REVIEWER_PASSWORD: z.preprocess((value) => (value === "" ? undefined : value), z.string().min(10).optional()),
   // Comma-separated list of origins allowed to call the API from a browser (the frontend's URL(s)).
   CORS_ORIGIN: z.string().default("http://localhost:5173"),
   // Public base URL of this API, shown as the server in the OpenAPI docs (/docs).
