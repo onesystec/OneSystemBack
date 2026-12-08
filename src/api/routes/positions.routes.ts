@@ -7,7 +7,7 @@ import {
   getPositionHistory,
 } from "../../services/position.service.js";
 import { DEFAULT_SPEED_LIMIT_KMH, getIncidentsBetween } from "../../services/drivingStyle.service.js";
-import { getVehicleTrips } from "../../services/trips.service.js";
+import { getVehicleTrips, listTrips } from "../../services/trips.service.js";
 import { getUserModules } from "../../services/userModules.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
 import { getVehicleForOrg, listVehiclesForOrg } from "../../services/vehicle.service.js";
@@ -151,7 +151,7 @@ export async function positionsRoutes(app: FastifyInstance): Promise<void> {
       const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
       if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
       const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
-      return { trips: await getVehicleTrips(windows, parsed.data.from, parsed.data.to) };
+      return listTrips(await getVehicleTrips(windows, parsed.data.from, parsed.data.to));
     },
   );
 

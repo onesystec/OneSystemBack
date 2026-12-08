@@ -13,7 +13,8 @@ const TRIP_STOP_MINUTES = 3;
 const MAX_PLAUSIBLE_KMH = 250;
 /** GPS drift at a standstill reads as movement for a report or two: a "trip" of a few metres is not one. */
 const MIN_TRIP_KM = 0.1;
-const MAX_TRIPS = 1000;
+/** The most trips a list on screen carries (the newest); the totals and the reports count them all. */
+const MAX_LISTED_TRIPS = 1000;
 
 export interface Trip {
   /** 1 for the oldest trip of the list. */
@@ -91,6 +92,23 @@ export async function getVehicleTrips(windows: readonly DeviceWindow[], from: Da
     });
     previousEnd = endedAt;
   }
-  // The newest MAX_TRIPS, still oldest first; their numbers follow the list.
-  return trips.slice(-MAX_TRIPS).map((trip, i) => ({ ...trip, index: i + 1 }));
+  return trips;
+}
+
+export interface TripTotals {
+  trips: number;
+  distanceKm: number;
+  durationS: number;
+}
+
+/** What the screen shows of a period's trips: the newest ones to list (oldest first, numbered as listed) and what all of them add up to. */
+export function listTrips(all: readonly Trip[]): { trips: Trip[]; totals: TripTotals } {
+  return {
+    trips: all.slice(-MAX_LISTED_TRIPS).map((trip, i) => ({ ...trip, index: i + 1 })),
+    totals: {
+      trips: all.length,
+      distanceKm: Math.round(all.reduce((sum, trip) => sum + trip.distanceKm, 0) * 10) / 10,
+      durationS: all.reduce((sum, trip) => sum + trip.durationS, 0),
+    },
+  };
 }

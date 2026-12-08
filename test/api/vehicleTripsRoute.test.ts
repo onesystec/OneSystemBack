@@ -22,7 +22,7 @@ vi.mock("../../src/services/vehicleAssignment.service.js", async (importOriginal
   ...(await importOriginal<typeof import("../../src/services/vehicleAssignment.service.js")>()),
   getVehicleDeviceWindows: mocks.getVehicleDeviceWindows,
 }));
-vi.mock("../../src/services/trips.service.js", () => ({ getVehicleTrips: mocks.getVehicleTrips }));
+vi.mock("../../src/services/trips.service.js", async (original) => ({ ...(await original<typeof import("../../src/services/trips.service.js")>()), getVehicleTrips: mocks.getVehicleTrips }));
 vi.mock("../../src/services/platform.service.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/services/platform.service.js")>()),
   isPlatformUser: mocks.isPlatformUser,
@@ -44,7 +44,7 @@ beforeEach(() => {
   mocks.getUserModules.mockResolvedValue(["historial"]);
   mocks.getVehicleForOrg.mockResolvedValue({ id: VEHICLE, deviceId: "d1" });
   mocks.getVehicleDeviceWindows.mockResolvedValue([{ deviceId: "d1", from: new Date(0), to: null }]);
-  mocks.getVehicleTrips.mockResolvedValue([{ index: 1 }]);
+  mocks.getVehicleTrips.mockResolvedValue([{ index: 1, distanceKm: 12.3, durationS: 600 }]);
 });
 
 const login = (role = "viewer") => ({ authorization: `Bearer ${app.jwt.sign({ userId: "u-trips", orgId: "org-trips", role, allowedArea: null } as never)}` });
@@ -61,8 +61,16 @@ describe("GET /vehicles/:id/trips", () => {
   it("answers the trips of the vehicle in the range", async () => {
     const res = await get(q);
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ trips: [{ index: 1 }] });
+    expect(res.json()).toEqual({ trips: [{ index: 1, distanceKm: 12.3, durationS: 600 }], totals: { trips: 1, distanceKm: 12.3, durationS: 600 } });
     expect(mocks.getVehicleTrips).toHaveBeenCalledWith(expect.any(Array), new Date("2026-12-01T00:00:00.000Z"), new Date("2026-12-02T00:00:00.000Z"));
+  });
+
+  it("lists the newest 1000 trips but adds up all of them", async () => {
+    mocks.getVehicleTrips.mockResolvedValue(Array.from({ length: 1002 }, (_, i) => ({ index: i + 1, distanceKm: 1.5, durationS: 60 })));
+    const body = (await get(q)).json();
+    expect(body.trips).toHaveLength(1000);
+    expect(body.trips[0].index).toBe(1);
+    expect(body.totals).toEqual({ trips: 1002, distanceKm: 1503, durationS: 60120 });
   });
 
   it("refuses a missing start, a bad vehicle and a range over 200 days, and answers 404 for another client's vehicle", async () => {
