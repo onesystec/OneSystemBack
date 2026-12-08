@@ -53,7 +53,7 @@ describe("automatic reports", () => {
 
   it("sends what is due, limited to what the person sees", async () => {
     expect(await sendDueReports(monday)).toBe(1);
-    expect(mocks.buildScopedReport).toHaveBeenCalledWith("uso-diario", { from: "2026-11-30", to: "2026-12-06", orgId: "org-1", allowedArea: "DHL", everyone: false, language: "it" });
+    expect(mocks.buildScopedReport).toHaveBeenCalledWith("uso-diario", { from: "2026-11-30", to: "2026-12-06", orgId: "org-1", allowedArea: "DHL", everyone: false, language: "it", fleetGroup: undefined, vehicleIds: undefined });
     expect(mocks.sendReportEmail.mock.calls[0]![0]).toBe("a@b.it");
     expect(state.updates).toEqual([{ lastPeriod: "2026-11-30" }, { failures: 0 }]);
   });

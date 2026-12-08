@@ -173,9 +173,14 @@ describe("automatic reports", () => {
     const list = await app.inject({ method: "GET", url: "/reports/schedules", headers: login() });
     expect(list.json()).toEqual({ available: true, to: "me@example.com", schedules: [{ type: "uso-diario", frequency: "weekly" }] });
     expect((await put("uso-diario", "monthly")).statusCode).toBe(200);
-    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", "monthly");
+    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", "monthly", { fleetGroup: undefined, vehicleIds: undefined });
+    const picked = (payload: Record<string, unknown>) => app.inject({ method: "PUT", url: "/reports/uso-diario/schedule", headers: login(), payload });
+    expect((await picked({ frequency: "weekly", vehicleIds: [VEHICLE] })).statusCode).toBe(200);
+    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", "weekly", { fleetGroup: undefined, vehicleIds: [VEHICLE] });
+    expect((await picked({ frequency: "weekly", vehicleIds: [] })).statusCode).toBe(400);
+    expect((await picked({ frequency: "weekly", vehicleIds: [VEHICLE], fleetGroup: "DHL" })).statusCode).toBe(400);
     expect((await put("uso-diario", "off")).statusCode).toBe(200);
-    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", null);
+    expect(mocks.setSchedule).toHaveBeenLastCalledWith("u-rep", "uso-diario", null, { fleetGroup: undefined, vehicleIds: undefined });
   });
 
   it("refuses a report that needs a point, another frequency, someone without the history and a look into a client's account", async () => {

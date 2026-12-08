@@ -1,4 +1,4 @@
-import { and, eq, ne } from "drizzle-orm";
+import { and, eq, ne, sql } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { reportSchedules, type ReportSchedule } from "../db/schema/index.js";
 import { logger } from "../config/logger.js";
@@ -38,24 +38,42 @@ export function lastPeriod(frequency: Frequency, today: string): { from: string;
   return { from: `${to.slice(0, 7)}-01`, to };
 }
 
-export async function listSchedules(userId: string): Promise<Array<{ type: string; frequency: string }>> {
+/** Which vehicles a schedule is about: one group, some picked ones, or (empty) all the person sees. */
+export interface ScheduleVehicles {
+  fleetGroup?: string | null;
+  vehicleIds?: string[] | null;
+}
+
+export async function listSchedules(userId: string): Promise<Array<{ type: string; frequency: string; fleetGroup: string | null; vehicleIds: string[] | null }>> {
   return db
-    .select({ type: reportSchedules.reportType, frequency: reportSchedules.frequency })
+    .select({ type: reportSchedules.reportType, frequency: reportSchedules.frequency, fleetGroup: reportSchedules.fleetGroup, vehicleIds: reportSchedules.vehicleIds })
     .from(reportSchedules)
     .where(eq(reportSchedules.userId, userId));
 }
 
-/** Sets or (with null) removes the automatic send of one report. The first one goes out when the next period closes. */
-export async function setSchedule(userId: string, type: ReportType, frequency: Frequency | null, now = new Date()): Promise<void> {
+/**
+ * Sets or (with null) removes the automatic send of one report. The first one goes out when the next period closes; changing only which
+ * vehicles it is about does not move that.
+ */
+export async function setSchedule(userId: string, type: ReportType, frequency: Frequency | null, vehicles: ScheduleVehicles = {}, now = new Date()): Promise<void> {
   if (!frequency) {
     await db.delete(reportSchedules).where(and(eq(reportSchedules.userId, userId), eq(reportSchedules.reportType, type)));
     return;
   }
-  const values = { frequency, lastPeriod: lastPeriod(frequency, romeDay(now)).from, failures: 0 };
+  const values = {
+    frequency,
+    fleetGroup: vehicles.fleetGroup || null,
+    vehicleIds: vehicles.vehicleIds?.length ? vehicles.vehicleIds : null,
+    lastPeriod: lastPeriod(frequency, romeDay(now)).from,
+    failures: 0,
+  };
   await db
     .insert(reportSchedules)
     .values({ userId, reportType: type, ...values })
-    .onConflictDoUpdate({ target: [reportSchedules.userId, reportSchedules.reportType], set: values });
+    .onConflictDoUpdate({
+      target: [reportSchedules.userId, reportSchedules.reportType],
+      set: { ...values, lastPeriod: sql`case when ${reportSchedules.frequency} = excluded.frequency then ${reportSchedules.lastPeriod} else excluded.last_period end` },
+    });
 }
 
 const italianDay = (value: string) => `${value.slice(8, 10)}/${value.slice(5, 7)}/${value.slice(0, 4)}`;
@@ -69,7 +87,9 @@ async function send(schedule: ReportSchedule, period: { from: string; to: string
   if (!(await getUserModules(user.id)).includes("historial")) return true;
   const everyone = !user.allowedArea && (user.role === "owner" || user.role === "admin") && (await isPlatformUser(user.id));
   const language = user.language === "es" ? "es" : "it";
-  const report = await buildScopedReport(type, { ...period, orgId: user.orgId, allowedArea: user.allowedArea, everyone, language });
+  // The choice only narrows: the report is still made on what the person sees today.
+  const vehicles = { fleetGroup: schedule.fleetGroup ?? undefined, vehicleIds: schedule.vehicleIds ?? undefined };
+  const report = await buildScopedReport(type, { ...period, ...vehicles, orgId: user.orgId, allowedArea: user.allowedArea, everyone, language });
   const when = period.from === period.to ? italianDay(period.from) : `${italianDay(period.from)} - ${italianDay(period.to)}`;
   return sendReportEmail(
     user.email,

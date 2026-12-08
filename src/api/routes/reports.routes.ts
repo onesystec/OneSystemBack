@@ -14,7 +14,9 @@ const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.s
 /** Reports a person may have emailed to themselves in an hour. */
 const EMAILS_PER_HOUR = 10;
 
-const scheduleSchema = z.object({ frequency: z.enum(["off", ...FREQUENCIES]) });
+const scheduleSchema = z
+  .object({ frequency: z.enum(["off", ...FREQUENCIES]), fleetGroup: z.string().min(1).max(100).nullish(), vehicleIds: z.array(z.string().uuid()).min(1).max(500).nullish() })
+  .refine((value) => !(value.fleetGroup && value.vehicleIds), "A group or picked vehicles, not both");
 
 /** Only a person on their own account may have reports sent by themselves: not an API key, nor someone looking into a client's. */
 const canSchedule = (request: FastifyRequest) => canEmailLoginCodes() && !request.apiKeyId && !request.user.viewAs && !request.user.actingAs && !request.user.gmnl;
@@ -120,8 +122,8 @@ export async function reportsRoutes(app: FastifyInstance): Promise<void> {
       const parsed = scheduleSchema.safeParse(request.body);
       if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
       if (!canSchedule(request)) return reply.code(403).send({ error: "Automatic reports are not available here" });
-      const { frequency } = parsed.data;
-      await setSchedule(request.user.userId, type as ReportType, frequency === "off" ? null : frequency);
+      const { frequency, fleetGroup, vehicleIds } = parsed.data;
+      await setSchedule(request.user.userId, type as ReportType, frequency === "off" ? null : frequency, { fleetGroup, vehicleIds });
       return { type, frequency };
     },
   );

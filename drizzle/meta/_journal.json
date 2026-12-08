@@ -393,6 +393,13 @@
       "when": 1795400000000,
       "tag": "0055_report_schedules",
       "breakpoints": true
+    },
+    {
+      "idx": 56,
+      "version": "7",
+      "when": 1795500000000,
+      "tag": "0056_report_schedule_vehicles",
+      "breakpoints": true
     }
   ]
 }

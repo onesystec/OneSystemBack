@@ -63,6 +63,8 @@ export interface ReportQuery {
   from: string;
   to: string;
   vehicleId?: string;
+  /** Several picked vehicles (the automatic reports). */
+  vehicleIds?: readonly string[];
   fleetGroup?: string;
   language?: ReportLanguage;
   /** For "passaggi": the point asked about, how near counts, and how the person named it. */
@@ -222,7 +224,7 @@ interface ReportVehicle {
 async function fleetOf(query: ReportQuery): Promise<ReportVehicle[]> {
   const all = await listVehiclesForOrg(query.orgId, query.allowedArea);
   return all
-    .filter((v) => (!query.vehicleId || v.id === query.vehicleId) && (!query.fleetGroup || v.fleetGroup === query.fleetGroup))
+    .filter((v) => (!query.vehicleId || v.id === query.vehicleId) && (!query.vehicleIds || query.vehicleIds.includes(v.id)) && (!query.fleetGroup || v.fleetGroup === query.fleetGroup))
     .map((v) => ({ id: v.id, name: v.name, plate: v.plate, fleetGroup: v.fleetGroup, deviceId: v.deviceId }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
