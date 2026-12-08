@@ -89,6 +89,7 @@ const TEXT = {
     trips: "Viaggi",
     km: "Km",
     driving: "Tempo di guida (min)",
+    idle: "Acceso da fermo (min)",
     firstStart: "Prima partenza",
     lastEnd: "Ultimo arrivo",
     maxSpeed: "Vel. max (km/h)",
@@ -152,6 +153,7 @@ const TEXT = {
     trips: "Viajes",
     km: "Km",
     driving: "Tiempo de conducción (min)",
+    idle: "Parado con motor (min)",
     firstStart: "Primera salida",
     lastEnd: "Última llegada",
     maxSpeed: "Vel. máx. (km/h)",
@@ -281,11 +283,42 @@ const identity = (text: (typeof TEXT)["it"] | (typeof TEXT)["es"]): ReportColumn
 
 const identityCells = (v: ReportVehicle): Record<string, Cell> => ({ vehicle: v.name, plate: v.plate, fleet: v.fleetGroup });
 
+/**
+ * The day as stretches in minutes from its midnight, for the 24-hour bar on screen: "m450-490;i840-853" is moving from 07:30 to 08:10,
+ * then standing with the engine on. The rest of the day is stopped. It is not a column, so the files leave it out.
+ */
+export function dayBar(day: string, moving: ReadonlyArray<{ startedAt: Date; endedAt: Date }>, idle: ReadonlyArray<{ startedAt: Date; endedAt: Date }>): { bar: string; idleMinutes: number } {
+  const start = startOfRomeDay(day).getTime();
+  const end = startOfRomeDay(addDays(day, 1)).getTime();
+  const inDay = (list: ReadonlyArray<{ startedAt: Date; endedAt: Date }>) =>
+    list.flatMap(({ startedAt, endedAt }) => {
+      const from = Math.max(start, startedAt.getTime());
+      const to = Math.min(end, endedAt.getTime());
+      return startedAt.getTime() < end && endedAt.getTime() > start ? [{ from, to }] : [];
+    });
+  const stretch = (kind: "m" | "i") => ({ from, to }: { from: number; to: number }) => {
+    const first = Math.min(1439, Math.floor((from - start) / 60_000));
+    return `${kind}${first}-${Math.max(first + 1, Math.min(1440, Math.ceil((to - start) / 60_000)))}`;
+  };
+  const standing = inDay(idle);
+  return {
+    bar: [...inDay(moving).map(stretch("m")), ...standing.map(stretch("i"))].join(";"),
+    idleMinutes: Math.round(standing.reduce((sum, { from, to }) => sum + (to - from), 0) / 60_000),
+  };
+}
+
 async function dailyUsage(query: ReportQuery): Promise<ReportTable> {
   const text = TEXT[query.language ?? "it"];
   const vehicles = await fleetOf(query);
   const { start, end } = periodOf(query);
   const trips = await tripsByVehicle(vehicles, start, end);
+  const used = vehicles.filter((v) => trips.get(v.id)?.length);
+  const idle = new Map(
+    await inParallel(used, 4, async (vehicle) => {
+      const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
+      return [vehicle.id, await getIdleStretches(windows, start, new Date(end.getTime() - 1), MIN_IDLE_SECONDS)] as const;
+    }),
+  );
 
   const rows: ReportTable["rows"] = [];
   for (const vehicle of vehicles) {
@@ -297,12 +330,16 @@ async function dailyUsage(query: ReportQuery): Promise<ReportTable> {
     for (const [day, list] of byDay) {
       const km = list.reduce((sum, trip) => sum + trip.distanceKm, 0);
       const seconds = list.reduce((sum, trip) => sum + trip.durationS, 0);
+      // The whole of the vehicle's period: a drive or a halt that ran past midnight shows on both days.
+      const { bar, idleMinutes } = dayBar(day, trips.get(vehicle.id) ?? [], idle.get(vehicle.id) ?? []);
       rows.push({
         day,
         ...identityCells(vehicle),
         trips: list.length,
         km: round1(km),
         driving: Math.round(seconds / 60),
+        idle: idleMinutes,
+        bar,
         firstStart: clock(list[0]!.startedAt),
         lastEnd: clock(list[list.length - 1]!.endedAt),
         maxSpeed: Math.max(...list.map((trip) => trip.maxSpeed)),
@@ -321,13 +358,14 @@ async function dailyUsage(query: ReportQuery): Promise<ReportTable> {
       { key: "trips", label: text.trips, type: "int" },
       { key: "km", label: text.km, type: "dec1" },
       { key: "driving", label: text.driving, type: "int" },
+      { key: "idle", label: text.idle, type: "int" },
       { key: "firstStart", label: text.firstStart, type: "time" },
       { key: "lastEnd", label: text.lastEnd, type: "time" },
       { key: "maxSpeed", label: text.maxSpeed, type: "int" },
       { key: "avgSpeed", label: text.avgSpeed, type: "dec1" },
     ],
     rows,
-    [text.notesDaily, text.notesVelocity],
+    [text.notesDaily, text.notesIdle, text.notesVelocity],
   );
 }
 

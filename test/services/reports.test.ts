@@ -117,6 +117,10 @@ describe("uso-diario", () => {
     expect(monday.maxSpeed).toBe(50);
     expect(monday.km as number).toBeCloseTo(49.9, 0); // 60 minutes at 50 km/h
     expect(monday.avgSpeed as number).toBeCloseTo(50, 0);
+    // The day as a bar: the two drives, and the 13 minutes standing with the engine on (the 3-minute halt does not count).
+    expect(monday.bar).toBe("m450-490;m660-680;i840-853");
+    expect(monday.idle).toBe(13);
+    expect(report.columns.map((c) => c.key)).not.toContain("bar");
   });
 
   it("answers in Spanish when asked, and only for the vehicle or the fleet asked", async () => {
