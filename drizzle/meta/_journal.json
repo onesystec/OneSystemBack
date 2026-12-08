@@ -379,6 +379,13 @@
       "when": 1795200000000,
       "tag": "0053_vehicle_road_hard_drops",
       "breakpoints": true
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1795300000000,
+      "tag": "0054_vehicle_share_links",
+      "breakpoints": true
     }
   ]
 }

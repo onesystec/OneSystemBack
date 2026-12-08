@@ -25,3 +25,4 @@ export * from "./userSessions.js";
 export * from "./platformAccessLog.js";
 export * from "./oauth.js";
 export * from "./vehicleRoadDriving.js";
+export * from "./vehicleShareLinks.js";

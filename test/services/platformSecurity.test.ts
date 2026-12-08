@@ -80,7 +80,7 @@ describe("what OneSystec watches on every device", () => {
     const unknown = (lastSeen: Date | null) =>
       base({ device: { id: "dx", imei: "860111", orgId: null, lastSeenAt: lastSeen, model: "FMB204" }, orgName: null, vehicleName: null });
     const [finding] = deviceFindings(unknown(minutes(3)));
-    expect(finding).toMatchObject({ type: "unknown_device", subject: "Sin cliente · IMEI 860111", key: "unknown_device:dx" });
+    expect(finding).toMatchObject({ type: "unknown_device", subject: "Senza cliente · IMEI 860111", key: "unknown_device:dx" });
     expect(TYPE_INFO.unknown_device).toMatchObject({ severity: "urgent", reminders: false });
     expect(deviceFindings(unknown(hours(48)))).toEqual([]);
     expect(deviceFindings(unknown(null))).toEqual([]);

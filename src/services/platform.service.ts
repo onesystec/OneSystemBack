@@ -203,7 +203,7 @@ export async function getOrganizationBrief(id: string): Promise<{ id: string; na
 }
 
 /** The name a device without a vehicle goes by on OneSystec's map. */
-const NO_CLIENT = "Sin cliente";
+const NO_CLIENT = "Senza cliente";
 
 export interface PlatformFleet {
   /** Every vehicle of every client, `fleetGroup` carrying the client's name; plus one stand-in for each device that has no vehicle. */
@@ -238,7 +238,7 @@ export async function getPlatformFleet(): Promise<PlatformFleet> {
     fleet.push({
       id: device.id, // a stand-in vehicle: the device's own id is unique and never collides with a real vehicle's
       orgId: device.orgId ?? "",
-      name: `Sin vehículo · ${device.imei}`,
+      name: `Senza veicolo · ${device.imei}`,
       plate: null,
       fleetGroup: client,
       deviceId: device.id,

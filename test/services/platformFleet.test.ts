@@ -43,9 +43,9 @@ describe("getPlatformFleet", () => {
     const fleet = await getPlatformFleet();
     expect(fleet.vehicles.map((v) => v.id).sort()).toEqual(["d2", "d3", "v1"]);
     const claimed = fleet.vehicles.find((v) => v.id === "d2")!;
-    expect(claimed).toMatchObject({ deviceId: "d2", fleetGroup: "Piazza", name: "Sin vehículo · 222" });
+    expect(claimed).toMatchObject({ deviceId: "d2", fleetGroup: "Piazza", name: "Senza veicolo · 222" });
     const unclaimed = fleet.vehicles.find((v) => v.id === "d3")!;
-    expect(unclaimed).toMatchObject({ deviceId: "d3", fleetGroup: "Sin cliente", orgId: "" });
+    expect(unclaimed).toMatchObject({ deviceId: "d3", fleetGroup: "Senza cliente", orgId: "" });
     expect(fleet.positions).toEqual({ v1: { lat: 1 }, d2: { lat: 2 }, d3: { lat: 3 } });
     expect(fleet.devices).toHaveLength(3);
   });

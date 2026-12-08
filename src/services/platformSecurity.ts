@@ -101,7 +101,7 @@ const HOUR = 3_600_000;
 /** Everything the watch has to say about one device right now. State only: events (an order, a new user) come from elsewhere. */
 export function deviceFindings(ctx: DeviceContext): Finding[] {
   const { device, orgName, vehicleName, position, alarms, now } = ctx;
-  const subject = `${orgName ?? "Sin cliente"} · ${vehicleName ?? `IMEI ${device.imei}`}`;
+  const subject = `${orgName ?? "Senza cliente"} · ${vehicleName ?? `IMEI ${device.imei}`}`;
   const found: Finding[] = [];
   const add = (type: PlatformAlertType, message: string) =>
     found.push({ key: `${type}:${device.id}`, type, orgId: device.orgId, deviceId: device.id, subject, message });
