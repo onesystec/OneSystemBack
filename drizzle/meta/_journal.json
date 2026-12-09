@@ -407,6 +407,13 @@
       "when": 1795600000000,
       "tag": "0057_trusted_devices",
       "breakpoints": true
+    },
+    {
+      "idx": 58,
+      "version": "7",
+      "when": 1795700000000,
+      "tag": "0058_speed_cameras",
+      "breakpoints": true
     }
   ]
 }

@@ -32,6 +32,7 @@ import { logPlatformAccess } from "../services/platform.service.js";
 import { teamUsersRoutes } from "./routes/teamUsers.routes.js";
 import { reportsRoutes } from "./routes/reports.routes.js";
 import { roadSpeedRoutes } from "./routes/roadSpeed.routes.js";
+import { speedCamerasRoutes } from "./routes/speedCameras.routes.js";
 import { tollsRoutes } from "./routes/tolls.routes.js";
 import { vehiclesRoutes } from "./routes/vehicles.routes.js";
 import { cspReportRoutes } from "./routes/cspReport.routes.js";
@@ -91,6 +92,7 @@ const app = Fastify({ loggerInstance: logger });
         { name: "Team", description: "Miembros de la organización: roles y qué cards puede ver cada uno" },
         { name: "SIMs", description: "Tarjetas SIM de los trackers (ICCID, número, NMU, PIN/PUK); solo owner/admin" },
         { name: "Tolls", description: "Pasos de los vehículos por peajes, detectados a partir de su recorrido" },
+        { name: "Speed cameras", description: "Telecámaras de velocidad fijas en el recorrido de un vehículo" },
         { name: "Reports", description: "Informes de la flota (uso diario, kilometraje, excesos, fuera de horario) como tabla o Excel" },
       ],
       components: {
@@ -124,6 +126,7 @@ const app = Fastify({ loggerInstance: logger });
   await app.register(drivingStyleRoutes);
   await app.register(publicApiRoutes, { prefix: "/v1" });
   await app.register(tollsRoutes);
+  await app.register(speedCamerasRoutes);
   await app.register(roadSpeedRoutes);
   await app.register(reportsRoutes);
   await app.register(simsRoutes);

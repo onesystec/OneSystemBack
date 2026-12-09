@@ -18,6 +18,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "seed:tolls": "tsx scripts/seedTollPlazas.ts",
+    "seed:speedcams": "tsx scripts/seedSpeedCameras.ts",
     "oauth:create-client": "tsx scripts/createOauthClient.ts",
     "seed:ztl-roma": "tsx scripts/seedRomeZtl.ts",
     "simulate:device": "tsx test/tools/simulate-device.ts"
