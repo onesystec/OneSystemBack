@@ -5,3 +5,6 @@ dist/
 .DS_Store
 coverage/
 .claude/launch.json
+
+# graphify output (never committed)
+graphify-out/
