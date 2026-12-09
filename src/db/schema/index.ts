@@ -27,3 +27,4 @@ export * from "./oauth.js";
 export * from "./vehicleRoadDriving.js";
 export * from "./vehicleShareLinks.js";
 export * from "./reportSchedules.js";
+export * from "./trustedDevices.js";

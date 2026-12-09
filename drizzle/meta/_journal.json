@@ -400,6 +400,13 @@
       "when": 1795500000000,
       "tag": "0056_report_schedule_vehicles",
       "breakpoints": true
+    },
+    {
+      "idx": 57,
+      "version": "7",
+      "when": 1795600000000,
+      "tag": "0057_trusted_devices",
+      "breakpoints": true
     }
   ]
 }

@@ -24,6 +24,7 @@ import { logoSchema, logoTagSchema } from "../../services/orgLogo.js";
 import { getUserModules } from "../../services/userModules.service.js";
 import { disableTotp } from "../../services/mfa.service.js";
 import { revokeAllUserSessions } from "../../services/userSession.service.js";
+import { revokeAllTrustedDevices } from "../../services/trustedDevice.service.js";
 import { isUniqueViolation } from "../pgError.js";
 import { requireAuth, requireRole } from "../middlewares/auth.middleware.js";
 
@@ -395,6 +396,7 @@ export async function teamUsersRoutes(app: FastifyInstance): Promise<void> {
       // A new password is the usual answer to "someone else may have it": every other device is signed out (the one that
       // changed it stays, when it is the person themselves).
       await revokeAllUserSessions(id, isSelf ? request.user.sid : undefined);
+      await revokeAllTrustedDevices(id);
       return reply.code(204).send();
     },
   );
@@ -419,6 +421,7 @@ export async function teamUsersRoutes(app: FastifyInstance): Promise<void> {
       }
       await disableTotp(id);
       await revokeAllUserSessions(id);
+      await revokeAllTrustedDevices(id);
       return reply.code(204).send();
     },
   );

@@ -7,6 +7,7 @@ import { findUserById } from "../../services/auth.service.js";
 import { disableTotp } from "../../services/mfa.service.js";
 import { logoSchema, logoTagSchema } from "../../services/orgLogo.js";
 import { revokeAllUserSessions } from "../../services/userSession.service.js";
+import { revokeAllTrustedDevices } from "../../services/trustedDevice.service.js";
 import { AssignDeviceError, assignDeviceToVehicle, createClientOrganization, getOrganizationBrief, listPlatformAccess, logPlatformAccess, getOrganizationDetail, getPlatformFleet, listOrganizations, setOrganizationLogo, setOrganizationSections, setOrganizationTolls, setUserLogo } from "../../services/platform.service.js";
 import { requireAuth, requirePlatform } from "../middlewares/auth.middleware.js";
 import { isUniqueViolation } from "../pgError.js";
@@ -276,6 +277,7 @@ export async function platformRoutes(app: FastifyInstance): Promise<void> {
       if (!(await findUserById(id.data))) return reply.code(404).send({ error: "User not found" });
       await disableTotp(id.data);
       await revokeAllUserSessions(id.data);
+      await revokeAllTrustedDevices(id.data);
       return reply.code(204).send();
     },
   );

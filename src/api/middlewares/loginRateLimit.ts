@@ -106,3 +106,24 @@ export async function rateLimitQrAction(request: FastifyRequest, reply: FastifyR
   await refuse(reply, result.retryAfterSec);
   return true;
 }
+
+/**
+ * Signing in with a phone's fingerprint sends its id and secret (256 random bits: not guessable). The brake is only against noise
+ * and against someone replaying stolen ids: per address and per device id, every 15 minutes.
+ */
+export const DEVICE_LOGIN_LIMITS = { perAddress: 60, perDevice: 20 } as const;
+let deviceLoginByAddress = new FixedWindowLimiter(DEVICE_LOGIN_LIMITS.perAddress, WINDOW_MS);
+let deviceLoginByDevice = new FixedWindowLimiter(DEVICE_LOGIN_LIMITS.perDevice, WINDOW_MS);
+
+export function resetDeviceLoginLimits(): void {
+  deviceLoginByAddress = new FixedWindowLimiter(DEVICE_LOGIN_LIMITS.perAddress, WINDOW_MS);
+  deviceLoginByDevice = new FixedWindowLimiter(DEVICE_LOGIN_LIMITS.perDevice, WINDOW_MS);
+}
+
+/** preHandler for POST /auth/device/login (the body is parsed by then). */
+export async function rateLimitDeviceLogin(request: FastifyRequest, reply: FastifyReply): Promise<void> {
+  const id = (request.body as { deviceId?: unknown } | null)?.deviceId;
+  const results = [deviceLoginByAddress.hit(clientAddress(request)), deviceLoginByDevice.hit(typeof id === "string" ? id.slice(0, 40) : "")];
+  const blocked = results.filter((r) => !r.allowed);
+  if (blocked.length > 0) await refuse(reply, Math.max(...blocked.map((r) => r.retryAfterSec)));
+}

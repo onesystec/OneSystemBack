@@ -46,6 +46,7 @@ beforeAll(async () => {
     CREATE TABLE organizations (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name varchar(200) NOT NULL, logo text, plan varchar(50) NOT NULL DEFAULT 'free', settings jsonb NOT NULL DEFAULT '{}', modules text[], logo_tag text, created_at timestamptz NOT NULL DEFAULT now());
     CREATE TABLE users (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), org_id uuid NOT NULL, name varchar(100) NOT NULL DEFAULT '', email varchar(255) NOT NULL UNIQUE, password_hash varchar(255) NOT NULL, role user_role NOT NULL DEFAULT 'viewer', parent_user_id uuid, allowed_area varchar(50), logo text, modules text[], language varchar(5) NOT NULL DEFAULT 'es', totp_secret_enc text, totp_enabled_at timestamptz, totp_last_step integer, created_at timestamptz NOT NULL DEFAULT now());
     CREATE TABLE user_sessions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, refresh_hash varchar(64) NOT NULL, previous_hash varchar(64), rotated_at timestamptz, client varchar(10) NOT NULL DEFAULT 'web', mfa boolean NOT NULL DEFAULT false, device varchar(120) NOT NULL DEFAULT '', ip varchar(45), created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, absolute_expires_at timestamptz NOT NULL, revoked_at timestamptz);
+    CREATE TABLE trusted_devices (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, secret_hash varchar(64) NOT NULL, label varchar(120) NOT NULL DEFAULT '', created_at timestamptz NOT NULL DEFAULT now(), last_used_at timestamptz NOT NULL DEFAULT now(), revoked_at timestamptz);
     CREATE TABLE user_recovery_codes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, code_hash varchar(64) NOT NULL, used_at timestamptz, created_at timestamptz NOT NULL DEFAULT now());
     CREATE TABLE user_email_codes (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL REFERENCES users(id) ON DELETE CASCADE, code_hash varchar(64) NOT NULL, attempts integer NOT NULL DEFAULT 0, created_at timestamptz NOT NULL DEFAULT now(), expires_at timestamptz NOT NULL, consumed_at timestamptz);
   `);
@@ -166,9 +167,9 @@ describe("signing in from a phone", () => {
     expect((await post("/auth/totp/disable", { password: PASSWORD, code: hotp(secret, totpStep(Date.now()) + 1) }, auth)).statusCode).toBe(403);
   });
 
-  it("lets a plain user in with just the password, as before (they have no second step)", async () => {
+  it("lets a plain user in with just the password on the website (they have no second step; the phone app asks for the email, see authDevices.test.ts)", async () => {
     const viewer = await makeUser("viewer");
-    expect((await login(viewer.email, "phone")).json()).toHaveProperty("token");
+    expect((await login(viewer.email, "web")).json()).toHaveProperty("token");
     expect(mail.sent).toHaveLength(0);
   });
 

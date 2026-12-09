@@ -1,0 +1,1 @@
+{"nodes": [{"id": "$graphify-root$_drizzle_0026_user_language_sql", "label": "0026_user_language.sql", "file_type": "code", "source_file": "drizzle/0026_user_language.sql", "source_location": null}, {"id": "users", "label": "\"users\"", "file_type": "code", "source_file": "", "source_location": "", "origin_file": "$graphify-root$/drizzle/0026_user_language.sql"}], "edges": []}

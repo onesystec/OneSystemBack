@@ -32,7 +32,15 @@ import {
 import { requireAuth } from "../middlewares/auth.middleware.js";
 import { env } from "../../config/env.js";
 import { clavesGmnl, cuentaGmnl, SESION_GMNL, verificarPase } from "../../services/gmnlVista.js";
-import { clientAddress, rateLimitLogin, rateLimitQrAction, rateLimitQrPoll, rateLimitQrStart, rateLimitSecondFactor } from "../middlewares/loginRateLimit.js";
+import { clientAddress, rateLimitDeviceLogin, rateLimitLogin, rateLimitQrAction, rateLimitQrPoll, rateLimitQrStart, rateLimitSecondFactor } from "../middlewares/loginRateLimit.js";
+import {
+  enrollTrustedDevice,
+  listTrustedDevices,
+  loginWithTrustedDevice,
+  MAX_TRUSTED_DEVICES,
+  revokeTrustedDevice,
+  skipsEmailConfirmation,
+} from "../../services/trustedDevice.service.js";
 import { approveQrLogin, claimQrLogin, denyQrLogin, inspectQrLogin, QR_LOGIN_TTL_MS, startQrLogin } from "../../services/qrLogin.service.js";
 
 const clientSchema = z.enum(["web", "app"]).default("web");
@@ -58,6 +66,8 @@ const enableSchema = z.object({ code });
 const sensitiveSchema = z
   .object({ password: z.string().min(1), code: code.optional(), recoveryCode: z.string().min(8).max(20).optional() })
   .refine((body) => !!body.code !== !!body.recoveryCode, { message: "Send either code or recoveryCode" });
+const deviceEnrollSchema = z.object({ replaces: z.string().uuid().optional() });
+const deviceLoginSchema = z.object({ deviceId: z.string().uuid(), secret: z.string().min(20).max(100) });
 const qrCodeSchema = z.object({ code: z.string().min(10).max(200) });
 const refreshSchema = z.object({ refreshToken: z.string().min(1) });
 const logoutSchema = z.object({ refreshToken: z.string().min(1).optional() });
@@ -127,7 +137,10 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       }
 
       const { client } = parsed.data;
-      const needsSecondStep = !!user.totpEnabledAt || isTotpRequired(user.role);
+      // The phone apps confirm every sign-in that is not a trusted phone's fingerprint/face (see /auth/device/login) by email, whatever
+      // the role: a new phone proves the mailbox once and then gets in with its biometrics. (Not the Google Play demo account.)
+      const confirmsByEmail = client === "app" && !skipsEmailConfirmation(user.email) && isEmailCodeLoginAvailable();
+      const needsSecondStep = !!user.totpEnabledAt || isTotpRequired(user.role) || confirmsByEmail;
       // The second step is a code sent to the account's email, on a phone and on a computer alike (so several people who read the same
       // mailbox can share an account, and a lost phone locks nobody out). When email isn't set up, the authenticator app is what is
       // asked for instead (and an admin must set it up first), so nobody is locked out.
@@ -331,6 +344,66 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
       if (await rateLimitQrAction(request, reply, request.user.userId)) return;
       await denyQrLogin(parsed.data.code);
       return reply.code(204).send();
+    },
+  );
+
+  // --- Fingerprint / face: a phone confirmed by email once signs in with its biometrics from then on
+  app.post(
+    "/auth/device/enroll",
+    { preHandler: requireLoginToken, schema: { tags: ["Auth"], summary: "Registrar este celular para entrar con huella o Face ID (requiere haber confirmado el correo en esta sesión)", security: AUTH } },
+    async (request, reply) => {
+      const session = request.user.sid ? await getSession(request.user.sid) : null;
+      if (!session || session.revokedAt || session.client !== "app") {
+        return reply.code(403).send({ error: "Solo la app del celular puede registrar la huella" });
+      }
+      const user = await findUserById(request.user.userId);
+      if (!user) return reply.code(404).send({ error: "User not found" });
+      // A phone is trusted only after its email was confirmed in this very session (unless email can't be used at all).
+      if (!session.mfa && !skipsEmailConfirmation(user.email) && isEmailCodeLoginAvailable()) {
+        return reply.code(403).send({ error: "Confirma tu correo para registrar este dispositivo" });
+      }
+      // A phone registering again (its biometrics changed, the app was reinstalled) says which registration it replaces, so it
+      // doesn't take a second of the three places. Only the account's own registrations can be replaced.
+      const parsed = deviceEnrollSchema.safeParse(request.body ?? {});
+      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+      if (parsed.data.replaces) await revokeTrustedDevice(user.id, parsed.data.replaces);
+      const result = await enrollTrustedDevice(user.id, request.headers["user-agent"]);
+      if (result.outcome === "limit") return reply.code(409).send({ error: "device_limit", max: MAX_TRUSTED_DEVICES });
+      return { deviceId: result.deviceId, secret: result.secret, label: result.label, max: MAX_TRUSTED_DEVICES };
+    },
+  );
+
+  app.post(
+    "/auth/device/login",
+    {
+      preHandler: rateLimitDeviceLogin,
+      schema: { tags: ["Auth"], summary: "Entrar con la huella o Face ID de un celular ya registrado (sin contraseña ni correo)", body: zodToJsonSchema(deviceLoginSchema) },
+    },
+    async (request, reply) => {
+      const parsed = deviceLoginSchema.safeParse(request.body);
+      if (!parsed.success) return reply.code(400).send({ error: parsed.error.flatten() });
+      const result = await loginWithTrustedDevice(parsed.data.deviceId, parsed.data.secret);
+      // One answer for every refusal: the app then asks for the password and the email code as for any new phone.
+      if (result.outcome !== "ok") return reply.code(401).send({ error: "Device not trusted" });
+      const user = await findUserById(result.userId);
+      if (!user) return reply.code(401).send({ error: "Device not trusted" });
+      return reply.send(await openSession(app, request, user, "app", true));
+    },
+  );
+
+  app.get(
+    "/auth/devices",
+    { preHandler: requireLoginToken, schema: { tags: ["Auth"], summary: "Mis celulares que entran con huella o Face ID", security: AUTH } },
+    async (request) => ({ max: MAX_TRUSTED_DEVICES, devices: await listTrustedDevices(request.user.userId) }),
+  );
+
+  app.delete<{ Params: { id: string } }>(
+    "/auth/devices/:id",
+    { preHandler: requireLoginToken, schema: { tags: ["Auth"], summary: "Quitar un celular de los que entran con huella o Face ID", security: AUTH } },
+    async (request, reply) => {
+      const id = z.string().uuid().safeParse(request.params.id);
+      if (!id.success) return reply.code(400).send({ error: "Invalid id" });
+      return (await revokeTrustedDevice(request.user.userId, id.data)) ? reply.code(204).send() : reply.code(404).send({ error: "Device not found" });
     },
   );
 

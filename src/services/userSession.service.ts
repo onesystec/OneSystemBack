@@ -24,7 +24,7 @@ const MAX_ACTIVE_SESSIONS_PER_USER = 20;
 
 export const hashSecret = (secret: string): string => createHash("sha256").update(secret).digest("hex");
 
-function sameHash(a: string, b: string | null): boolean {
+export function sameHash(a: string, b: string | null): boolean {
   if (!b) return false;
   const left = Buffer.from(a, "hex");
   const right = Buffer.from(b, "hex");
