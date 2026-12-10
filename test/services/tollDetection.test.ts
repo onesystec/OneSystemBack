@@ -12,6 +12,7 @@ const PLAZA: TollPlaza = {
   lat: 45.5,
   lng: 9.2,
   points: [[45.5, 9.2]],
+  gateRoads: null,
 };
 const grid = new PointGrid([PLAZA]);
 
@@ -129,5 +130,29 @@ describe("findPlazaHits", () => {
     const g = new PointGrid([PLAZA, other]);
     const track = [at(-300, 10, 0, 30), at(300, 10, 20, 25), at(900, 10, 40, 30)];
     expect(findPlazaHits(undefined, track, g)).toHaveLength(2);
+  });
+
+  describe("the road of the gates", () => {
+    // The gate is on a one-way ramp going north (heading 0).
+    const ramp = new PointGrid([{ ...PLAZA, gateRoads: [[0, 1]] as Array<[number, number]> }]);
+    const slow = (lat: number, lng: number, seconds: number) => at(lat, lng, seconds, 25);
+
+    it("counts a track going along the gate's road, the right way", () => {
+      expect(findPlazaHits(undefined, [slow(-100, 5, 0), slow(100, 5, 12)], ramp)).toHaveLength(1);
+    });
+
+    it("ignores the other carriageway and a road crossing at the gates", () => {
+      expect(findPlazaHits(undefined, [slow(100, 5, 0), slow(-100, 5, 12)], ramp)).toHaveLength(0);
+      expect(findPlazaHits(undefined, [slow(5, -100, 0), slow(5, 100, 12)], ramp)).toHaveLength(0);
+    });
+
+    it("ignores a road running 80 m beside the gates, whatever its heading", () => {
+      expect(findPlazaHits(undefined, [slow(-100, 80, 0), slow(100, 80, 12)], ramp)).toHaveLength(0);
+    });
+
+    it("does not judge by heading when the road of the gate is unknown", () => {
+      const unknown = new PointGrid([{ ...PLAZA, gateRoads: [null] as Array<[number, number] | null> }]);
+      expect(findPlazaHits(undefined, [slow(5, -100, 0), slow(5, 100, 12)], unknown)).toHaveLength(1);
+    });
   });
 });

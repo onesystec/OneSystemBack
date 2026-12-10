@@ -117,3 +117,33 @@ export function roadOfCamera(camera: { id: number; lat: number; lon: number; max
   }
   return best?.road ?? null;
 }
+
+/** The ways near a point, found without comparing it with all of them: they are filed in ~1 km cells by each of their vertices. */
+export class WayIndex {
+  private readonly cells = new Map<string, OsmWay[]>();
+
+  constructor(ways: OsmWay[]) {
+    for (const way of ways) {
+      for (const g of way.geometry) {
+        const key = WayIndex.key(g.lat, g.lon);
+        const bucket = this.cells.get(key);
+        if (!bucket) this.cells.set(key, [way]);
+        else if (bucket[bucket.length - 1] !== way) bucket.push(way);
+      }
+    }
+  }
+
+  private static key(lat: number, lon: number, dLat = 0, dLon = 0): string {
+    return `${Math.floor(lat * 100) + dLat}:${Math.floor(lon * 100) + dLon}`;
+  }
+
+  near(lat: number, lon: number): OsmWay[] {
+    const found = new Set<OsmWay>();
+    for (const dLat of [-1, 0, 1]) {
+      for (const dLon of [-1, 0, 1]) {
+        for (const way of this.cells.get(WayIndex.key(lat, lon, dLat, dLon)) ?? []) found.add(way);
+      }
+    }
+    return [...found];
+  }
+}

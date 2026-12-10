@@ -7,6 +7,7 @@
  * Data © OpenStreetMap contributors (ODbL).
  */
 import pg from "pg";
+import { roadOfCamera, WayIndex, type OsmWay } from "../src/services/speedCameraRoad.js";
 
 const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 const CLUSTER_RADIUS_M = 250;
@@ -101,6 +102,15 @@ async function fetchItalianTollNodes(): Promise<OsmNode[]> {
   return all.filter((n) => n.tags.name?.trim() || onMajorRoad.has(n.id));
 }
 
+/** The roads beside the gates of the stations: with them a gate knows which way its traffic goes (see src/services/speedCameraRoad.ts). */
+async function fetchGateWays(): Promise<WayIndex> {
+  const ways = await overpass<OsmWay>(
+    `${ITALY.replace("timeout:180", "timeout:300")}(node["barrier"="toll_booth"](area.it);node["highway"="toll_gantry"](area.it);)->.tb;` +
+      'way(around.tb:30)["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential|service)(_link)?$"];out geom;',
+  );
+  return new WayIndex(ways);
+}
+
 async function main(): Promise<void> {
   const databaseUrl = process.env.DATABASE_URL;
   if (!databaseUrl) throw new Error("DATABASE_URL is required");
@@ -109,6 +119,7 @@ async function main(): Promise<void> {
   const clusters = buildClusters(nodes);
   console.log(`${nodes.length} OSM nodes -> ${clusters.length} toll stations`);
 
+  const index = await fetchGateWays();
   const rows = clusters.map((c) => ({
     osmKey: String(Math.min(...c.nodes.map((n) => n.id))),
     name: (clusterName(c) ?? UNNAMED).slice(0, 150),
@@ -116,6 +127,12 @@ async function main(): Promise<void> {
     lat: c.lat,
     lng: c.lng,
     points: JSON.stringify(c.nodes.map((n) => [n.lat, n.lon])),
+    gateRoads: JSON.stringify(
+      c.nodes.map((n) => {
+        const road = roadOfCamera({ id: n.id, lat: n.lat, lon: n.lon, maxspeed: null }, index.near(n.lat, n.lon));
+        return road ? [road.heading, road.oneway ? 1 : 0] : null;
+      }),
+    ),
   }));
 
   const client = new pg.Client({ connectionString: databaseUrl });
@@ -123,12 +140,12 @@ async function main(): Promise<void> {
   try {
     await client.query("BEGIN");
     await client.query(
-      `INSERT INTO toll_plazas (osm_key, name, operator, lat, lng, points)
-       SELECT k, n, o, la, ln, p::jsonb
-       FROM unnest($1::text[], $2::text[], $3::text[], $4::float8[], $5::float8[], $6::text[]) AS t(k, n, o, la, ln, p)
+      `INSERT INTO toll_plazas (osm_key, name, operator, lat, lng, points, gate_roads)
+       SELECT k, n, o, la, ln, p::jsonb, g::jsonb
+       FROM unnest($1::text[], $2::text[], $3::text[], $4::float8[], $5::float8[], $6::text[], $7::text[]) AS t(k, n, o, la, ln, p, g)
        ON CONFLICT (osm_key) DO UPDATE
          SET name = EXCLUDED.name, operator = EXCLUDED.operator, lat = EXCLUDED.lat,
-             lng = EXCLUDED.lng, points = EXCLUDED.points`,
+             lng = EXCLUDED.lng, points = EXCLUDED.points, gate_roads = EXCLUDED.gate_roads`,
       [
         rows.map((r) => r.osmKey),
         rows.map((r) => r.name),
@@ -136,6 +153,7 @@ async function main(): Promise<void> {
         rows.map((r) => r.lat),
         rows.map((r) => r.lng),
         rows.map((r) => r.points),
+        rows.map((r) => r.gateRoads),
       ],
     );
     // Drop stations that disappeared from OSM, but never one that has recorded passages

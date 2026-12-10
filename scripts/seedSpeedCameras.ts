@@ -6,7 +6,7 @@
  * Data © OpenStreetMap contributors (ODbL).
  */
 import pg from "pg";
-import { roadOfCamera, type CameraRoad, type OsmWay } from "../src/services/speedCameraRoad.js";
+import { roadOfCamera, WayIndex, type CameraRoad, type OsmWay } from "../src/services/speedCameraRoad.js";
 
 const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
 
@@ -57,24 +57,10 @@ async function main(): Promise<void> {
       '(node["highway"="speed_camera"](area.it);node["enforcement"~"^(maxspeed|average_speed)$"](area.it);)->.c;' +
       'way(around.c:30)["highway"~"^(motorway|trunk|primary|secondary|tertiary|unclassified|residential)(_link)?$"];out geom;',
   );
-  const waysByCell = new Map<string, OsmWay[]>();
-  for (const way of ways) {
-    for (const g of way.geometry) {
-      const key = `${Math.floor(g.lat * 100)}:${Math.floor(g.lon * 100)}`;
-      const bucket = waysByCell.get(key);
-      if (!bucket) waysByCell.set(key, [way]);
-      else if (bucket[bucket.length - 1] !== way) bucket.push(way);
-    }
-  }
-  const roads: Array<CameraRoad | null> = nodes.map((n) => {
-    const near = new Set<OsmWay>();
-    for (const dLat of [-1, 0, 1]) {
-      for (const dLon of [-1, 0, 1]) {
-        for (const way of waysByCell.get(`${Math.floor(n.lat * 100) + dLat}:${Math.floor(n.lon * 100) + dLon}`) ?? []) near.add(way);
-      }
-    }
-    return roadOfCamera({ id: n.id, lat: n.lat, lon: n.lon, maxspeed: parseMaxspeed(n.tags.maxspeed) }, [...near]);
-  });
+  const index = new WayIndex(ways);
+  const roads: Array<CameraRoad | null> = nodes.map((n) =>
+    roadOfCamera({ id: n.id, lat: n.lat, lon: n.lon, maxspeed: parseMaxspeed(n.tags.maxspeed) }, index.near(n.lat, n.lon)),
+  );
   console.log(`${ways.length} ways around the cameras -> a road for ${roads.filter(Boolean).length} of ${nodes.length}`);
 
   const client = new pg.Client({ connectionString: databaseUrl });

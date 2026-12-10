@@ -20,6 +20,12 @@ export const tollPlazas = pgTable("toll_plazas", {
    * measures against these, not the centroid, so a vehicle on a nearby mainline that never
    * enters the station isn't counted as a pass. */
   points: jsonb("points").$type<Array<[number, number]>>().notNull().default([]),
+  /**
+   * The road each gate in `points` is on, in the same order: [heading, oneway] (degrees clockwise from north of its traffic, 1 when one-way),
+   * or null when no road was found beside it (src/services/speedCameraRoad.ts). A track must go along that road to count as passing the gate.
+   * Null for the whole column until it is filled: then any heading counts.
+   */
+  gateRoads: jsonb("gate_roads").$type<Array<[number, number] | null>>(),
 });
 
 /** One row per detected pass of a vehicle through a toll station. */

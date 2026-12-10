@@ -2,6 +2,7 @@ import { and, desc, eq, gte, lt, lte } from "drizzle-orm";
 import { logger } from "../config/logger.js";
 import { db } from "../db/client.js";
 import { positions, tollPassages, tollPlazas, vehicles, type TollPlaza } from "../db/schema/index.js";
+import { bearingDeg, headingMatches } from "./speedCameraRoad.js";
 import { PointGrid, segmentLengthMeters, segmentPointDistance } from "./tollGeometry.js";
 
 /**
@@ -13,8 +14,12 @@ import { PointGrid, segmentLengthMeters, segmentPointDistance } from "./tollGeom
  */
 
 // Measured to the nearest physical gate of a station (not its centroid), so it can be tight
-// enough to ignore a mainline running 150-300 m from a junction's toll plaza.
-const DETECTION_RADIUS_M = 100;
+// enough to ignore a mainline running 150-300 m from a junction's toll plaza, or a local road
+// beside a motorway junction.
+const DETECTION_RADIUS_M = 60;
+// The heading of a stretch is only trusted when it is long enough for GPS noise not to turn it, and short enough not to cut a curve.
+const HEADING_MIN_SEGMENT_M = 20;
+const HEADING_MAX_SEGMENT_M = 1000;
 // Two reports further apart than this say nothing reliable about the road in between.
 const MAX_GAP_MS = 10 * 60_000;
 // A parked vehicle's GPS jitter must not count as driving past a station next to it.
@@ -79,12 +84,18 @@ export function findPlazaHits(
     const b = chain[i]!;
     const dtMs = b.ts.getTime() - a.ts.getTime();
     if (dtMs <= 0 || dtMs > MAX_GAP_MS) continue;
-    if (segmentLengthMeters(a, b) / (dtMs / 1000) < MIN_AVG_SPEED_MS) continue;
+    const lengthM = segmentLengthMeters(a, b);
+    if (lengthM / (dtMs / 1000) < MIN_AVG_SPEED_MS) continue;
+    const heading = lengthM >= HEADING_MIN_SEGMENT_M && lengthM <= HEADING_MAX_SEGMENT_M ? bearingDeg(a, b) : null;
 
     for (const plaza of grid.near(a, b, GRID_MARGIN_DEG)) {
       const gates = plaza.points.length > 0 ? plaza.points : [[plaza.lat, plaza.lng] as [number, number]];
       let closest: { distanceM: number; t: number } | undefined;
-      for (const [lat, lng] of gates) {
+      for (const [i, [lat, lng]] of gates.entries()) {
+        // Near a gate is not enough: a local road or the other carriageway also passes close to a junction's toll gates. Where the road of the
+        // gate is known (see speedCameraRoad.ts) the vehicle must be driving along it, the right way.
+        const road = plaza.points.length > 0 ? plaza.gateRoads?.[i] : null;
+        if (heading !== null && road && !headingMatches({ heading: road[0], oneway: road[1] === 1 }, heading)) continue;
         const candidate = segmentPointDistance(a, b, { lat, lng });
         if (!closest || candidate.distanceM < closest.distanceM) closest = candidate;
       }
