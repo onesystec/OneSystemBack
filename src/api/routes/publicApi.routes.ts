@@ -2,7 +2,10 @@ import swagger from "@fastify/swagger";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { env } from "../../config/env.js";
+import { db } from "../../db/client.js";
+import { speedCameras, tollPlazas } from "../../db/schema/index.js";
 import { getApiKey } from "../../services/apiKey.service.js";
+import { sanitizeApiKeyScopes } from "../../services/apiKeyScopes.js";
 import { DEFAULT_SPEED_LIMIT_KMH, DRIVING_RULES, getDrivingStyle } from "../../services/drivingStyle.service.js";
 import { MAX_WINDOW_DAYS, resolveDrivingWindow } from "../../services/drivingWindow.js";
 import { getDeviceEvents, getPositionHistory } from "../../services/position.service.js";
@@ -228,6 +231,8 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
         { name: "Vehículos", description: "Vehículos y su última posición" },
         { name: "Posiciones", description: "Histórico de posiciones y eventos" },
         { name: "Estilo de conducción", description: "Puntajes de manejo (1-100) por vehículo" },
+        { name: "Peajes", description: "Ubicación de los peajes (solo con el permiso «peajes» de la key)" },
+        { name: "Telecámaras", description: "Ubicación de las telecámaras de velocidad (solo con el permiso «speed_cameras» de la key)" },
       ],
       components: {
         securitySchemes: {
@@ -251,7 +256,9 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
           tags: ["Acceso"],
           summary: "Alcance de la API key que estás usando",
           description:
-            "`access: \"all\"` = ve toda la flota de la organización. `access: \"area\"` = solo ve los vehículos de `area`.",
+            "`access: \"all\"` = ve toda la flota de la organización. `access: \"area\"` = solo ve los vehículos de `area`. " +
+            "`scopes` = qué datos puede leer: `vehicles` (vehículos, posiciones, eventos y estilo de conducción), `tolls` (ubicación de peajes), " +
+            "`speed_cameras` (ubicación de telecámaras de velocidad). Fuera de esos permisos la API responde 403.",
           security: DOC_SECURITY,
           response: {
             200: {
@@ -261,6 +268,7 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
                 keyPrefix: { type: "string" },
                 access: { type: "string", enum: ["all", "area"] },
                 area: { type: "string", nullable: true },
+                scopes: { type: "array", items: { type: "string", enum: ["vehicles", "tolls", "speed_cameras"] } },
               },
             },
             ...ERRORS,
@@ -270,8 +278,72 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
       async (request, reply) => {
         const key = await getApiKey(request.apiKeyId!);
         if (!key) return reply.code(404).send({ error: "API key not found" });
-        return { name: key.name, keyPrefix: key.keyPrefix, access: key.allowedArea ? "area" : "all", area: key.allowedArea };
+        return { name: key.name, keyPrefix: key.keyPrefix, access: key.allowedArea ? "area" : "all", area: key.allowedArea, scopes: sanitizeApiKeyScopes(key.scopes) };
       },
+    );
+
+    secured.get(
+      "/tolls",
+      {
+        schema: {
+          tags: ["Peajes"],
+          summary: "Ubicación de los peajes (casetas) de Italia",
+          description: "Requiere el permiso `tolls` de la key. Datos de referencia comunes a todas las organizaciones; no dicen nada de tus vehículos.",
+          security: DOC_SECURITY,
+          response: {
+            200: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string", format: "uuid" },
+                  name: { type: "string" },
+                  operator: { type: "string", nullable: true },
+                  lat: { type: "number" },
+                  lng: { type: "number" },
+                },
+              },
+            },
+            ...ERRORS,
+          },
+        },
+      },
+      async () =>
+        db
+          .select({ id: tollPlazas.id, name: tollPlazas.name, operator: tollPlazas.operator, lat: tollPlazas.lat, lng: tollPlazas.lng })
+          .from(tollPlazas)
+          .orderBy(tollPlazas.name),
+    );
+
+    secured.get(
+      "/speed-cameras",
+      {
+        schema: {
+          tags: ["Telecámaras"],
+          summary: "Ubicación de las telecámaras de velocidad fijas de Italia",
+          description:
+            "Requiere el permiso `speed_cameras` de la key. Datos de referencia comunes a todas las organizaciones. " +
+            "`maxspeed` es el límite en km/h que controla la telecámara, o null si no se conoce.",
+          security: DOC_SECURITY,
+          response: {
+            200: {
+              type: "array",
+              items: {
+                type: "object",
+                properties: {
+                  id: { type: "string", format: "uuid" },
+                  lat: { type: "number" },
+                  lng: { type: "number" },
+                  maxspeed: { type: "integer", nullable: true, description: "km/h" },
+                  name: { type: "string", nullable: true },
+                },
+              },
+            },
+            ...ERRORS,
+          },
+        },
+      },
+      async () => db.select({ id: speedCameras.id, lat: speedCameras.lat, lng: speedCameras.lng, maxspeed: speedCameras.maxspeed, name: speedCameras.name }).from(speedCameras),
     );
 
     secured.get(

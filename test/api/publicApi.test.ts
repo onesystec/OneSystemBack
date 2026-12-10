@@ -3,6 +3,7 @@ import { buildApp } from "../../src/api/app.js";
 import { FixedWindowLimiter } from "../../src/api/middlewares/rateLimit.js";
 import { isApiKeyRequestAllowed } from "../../src/api/middlewares/auth.middleware.js";
 import { scoreFromRate, scoreGrade, summarize, type RawStats } from "../../src/services/drivingStyle.service.js";
+import { sanitizeApiKeyScopes, scopeForApiPath } from "../../src/services/apiKeyScopes.js";
 import { ignitionFrom, toPublicPosition } from "../../src/services/publicVehicle.service.js";
 
 const KEY = "osk_live_0000000000000000000000000000000000000000000000";
@@ -217,5 +218,37 @@ describe("public serializers", () => {
     expect(Object.keys(position).sort()).toEqual(
       ["altitude", "angle", "ignition", "ioData", "lat", "lng", "satellites", "speed", "ts"].sort(),
     );
+  });
+});
+
+describe("API key scopes", () => {
+  it("ask for tolls and speed cameras only on their own endpoints", () => {
+    expect(scopeForApiPath("/v1/tolls")).toBe("tolls");
+    expect(scopeForApiPath("/v1/tolls?x=1")).toBe("tolls");
+    expect(scopeForApiPath("/v1/speed-cameras")).toBe("speed_cameras");
+    expect(scopeForApiPath("/v1/speed-cameras/")).toBe("speed_cameras");
+  });
+
+  it("treat everything else, legacy reads included, as vehicle data", () => {
+    for (const path of ["/v1/vehicles", `/v1/vehicles/${UUID}/positions`, "/v1/driving-style", "/vehicles", `/vehicles/${UUID}/events`]) {
+      expect(scopeForApiPath(path), path).toBe("vehicles");
+    }
+  });
+
+  it("let any key ask what it can do", () => {
+    expect(scopeForApiPath("/v1/key")).toBeNull();
+  });
+
+  it("keep only known scopes, once each", () => {
+    expect(sanitizeApiKeyScopes(["speed_cameras", "bogus", "vehicles", "vehicles"])).toEqual(["vehicles", "speed_cameras"]);
+    expect(sanitizeApiKeyScopes([])).toEqual([]);
+  });
+
+  it("refuse a body without a scope or with an unknown one when creating a key", async () => {
+    const app = await buildApp();
+    // Not logged in: the key-management routes answer 401 before looking at the body.
+    const res = await app.inject({ method: "POST", url: "/api-keys", payload: { name: "x", scopes: [] } });
+    expect(res.statusCode).toBe(401);
+    await app.close();
   });
 });

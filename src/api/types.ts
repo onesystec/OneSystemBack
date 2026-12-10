@@ -32,5 +32,7 @@ declare module "fastify" {
   interface FastifyRequest {
     /** Set only when the request authenticated with an API key (never with a login JWT). */
     apiKeyId?: string;
+    /** What the API key may read (see services/apiKeyScopes.ts). Set together with apiKeyId. */
+    apiKeyScopes?: string[];
   }
 }

@@ -1,5 +1,5 @@
 import { relations } from "drizzle-orm";
-import { pgTable, timestamp, uuid, varchar } from "drizzle-orm/pg-core";
+import { pgTable, text, timestamp, uuid, varchar } from "drizzle-orm/pg-core";
 import { organizations } from "./organizations.js";
 
 /**
@@ -20,6 +20,8 @@ export const apiKeys = pgTable("api_keys", {
   /** Hard restriction to one área (e.g. "DHL") — the key only ever sees that área's vehicles.
    * null = full access to the whole organization's fleet. */
   allowedArea: varchar("allowed_area", { length: 50 }),
+  /** What the key may read (see services/apiKeyScopes.ts): "vehicles", "tolls", "speed_cameras". Keys made before scopes existed keep "vehicles". */
+  scopes: text("scopes").array().notNull().default(["vehicles"]),
   lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
   revokedAt: timestamp("revoked_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

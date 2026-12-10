@@ -1,6 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { isPlatformUser, owningOrgOf } from "../../services/platform.service.js";
 import { authenticateApiKey, looksLikeApiKey } from "../../services/apiKey.service.js";
+import { scopeForApiPath } from "../../services/apiKeyScopes.js";
 import type { ModuleKey } from "../../services/modules.js";
 import { isSessionRevoked } from "../../services/userSession.service.js";
 import type { JwtPayload } from "../types.js";
@@ -79,6 +80,12 @@ export async function requireAuth(request: FastifyRequest, reply: FastifyReply):
     // role checks on mutations would still refuse an API key.
     request.user = { userId: "api-key", orgId: result.orgId, role: "viewer", allowedArea: result.allowedArea };
     request.apiKeyId = result.keyId;
+    request.apiKeyScopes = result.scopes;
+    const needed = scopeForApiPath(request.url);
+    if (needed && !result.scopes.includes(needed)) {
+      await reply.code(403).send({ error: `This API key has no permission for "${needed}"` });
+      return;
+    }
     return;
   }
 

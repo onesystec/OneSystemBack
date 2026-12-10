@@ -3,6 +3,8 @@ import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { ApiKey } from "../../db/schema/index.js";
 import { createApiKey, listApiKeys, revokeApiKey } from "../../services/apiKey.service.js";
+import { API_KEY_SCOPES, DEFAULT_API_KEY_SCOPES, sanitizeApiKeyScopes } from "../../services/apiKeyScopes.js";
+import { getUserModules } from "../../services/userModules.service.js";
 import { fleetGroupExists } from "../../services/vehicle.service.js";
 import { isHonouredLoginToken, rejectViewOnlyWrites, requireRole } from "../middlewares/auth.middleware.js";
 
@@ -10,6 +12,8 @@ const createSchema = z.object({
   name: z.string().min(2).max(100),
   // Limit the key to one área (e.g. "DHL"). Omitted/null = full access to the whole fleet.
   allowedArea: z.string().min(1).max(50).nullable().optional(),
+  // What the key may read: vehicles, tolls, speed_cameras. Omitted = vehicles only (what keys always could do).
+  scopes: z.array(z.enum(API_KEY_SCOPES)).min(1).max(API_KEY_SCOPES.length).optional(),
 });
 
 /** The key's hash is never sent back to the client. */
@@ -19,6 +23,7 @@ function serializeApiKey(key: ApiKey) {
     orgId: key.orgId,
     name: key.name,
     allowedArea: key.allowedArea,
+    scopes: sanitizeApiKeyScopes(key.scopes),
     keyPrefix: key.keyPrefix,
     lastUsedAt: key.lastUsedAt,
     revokedAt: key.revokedAt,
@@ -89,7 +94,17 @@ export async function apiKeysRoutes(app: FastifyInstance): Promise<void> {
         return reply.code(400).send({ error: `Unknown área "${allowedArea}"` });
       }
 
-      const { record, plaintextKey } = await createApiKey(request.user.orgId, parsed.data.name, allowedArea);
+      // A key cannot be given data from a section the account itself does not have (OneSystec may take Peajes or Storico away from a client).
+      const scopes = parsed.data.scopes ? sanitizeApiKeyScopes(parsed.data.scopes) : [...DEFAULT_API_KEY_SCOPES];
+      const granted = await getUserModules(request.user.userId);
+      if (scopes.includes("tolls") && !granted.includes("peajes")) {
+        return reply.code(403).send({ error: "Tu cuenta no tiene la sección Peajes: no puedes dar ese permiso" });
+      }
+      if (scopes.includes("speed_cameras") && !granted.includes("historial")) {
+        return reply.code(403).send({ error: "Tu cuenta no tiene la sección Storico: no puedes dar ese permiso" });
+      }
+
+      const { record, plaintextKey } = await createApiKey(request.user.orgId, parsed.data.name, allowedArea, scopes);
       // The plaintext key is only ever sent this one time — the server never stores it.
       return reply.code(201).send({ ...serializeApiKey(record), key: plaintextKey });
     },

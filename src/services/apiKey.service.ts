@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { apiKeys, type ApiKey } from "../db/schema/index.js";
+import { DEFAULT_API_KEY_SCOPES, sanitizeApiKeyScopes, type ApiKeyScope } from "./apiKeyScopes.js";
 
 const KEY_PREFIX = "osk_live_";
 
@@ -15,7 +16,12 @@ export interface CreatedApiKey {
   plaintextKey: string;
 }
 
-export async function createApiKey(orgId: string, name: string, allowedArea: string | null = null): Promise<CreatedApiKey> {
+export async function createApiKey(
+  orgId: string,
+  name: string,
+  allowedArea: string | null = null,
+  scopes: readonly ApiKeyScope[] = DEFAULT_API_KEY_SCOPES,
+): Promise<CreatedApiKey> {
   const plaintextKey = `${KEY_PREFIX}${randomBytes(24).toString("hex")}`;
   const [record] = await db
     .insert(apiKeys)
@@ -23,6 +29,7 @@ export async function createApiKey(orgId: string, name: string, allowedArea: str
       orgId,
       name,
       allowedArea,
+      scopes: [...scopes],
       keyHash: hashKey(plaintextKey),
       keyPrefix: plaintextKey.slice(0, 16),
     })
@@ -47,6 +54,8 @@ export interface AuthenticatedApiKey {
   keyId: string;
   /** null = the key sees the whole organization. */
   allowedArea: string | null;
+  /** What the key may read. */
+  scopes: ApiKeyScope[];
 }
 
 /** Looks up an active (non-revoked) key by its plaintext value and touches lastUsedAt.
@@ -61,7 +70,7 @@ export async function authenticateApiKey(plaintextKey: string): Promise<Authenti
   if (!record) return null;
 
   await db.update(apiKeys).set({ lastUsedAt: new Date() }).where(eq(apiKeys.id, record.id));
-  return { orgId: record.orgId, keyId: record.id, allowedArea: record.allowedArea };
+  return { orgId: record.orgId, keyId: record.id, allowedArea: record.allowedArea, scopes: sanitizeApiKeyScopes(record.scopes) };
 }
 
 export function looksLikeApiKey(value: string): boolean {
