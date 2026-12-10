@@ -16,6 +16,7 @@ export const roadSnapChunks = pgTable("road_snap_chunks", {
 
 /** How many Roads API requests were made in a month (Pacific time, as Google bills): the monthly cap is kept against this. */
 export const roadSnapUsage = pgTable("road_snap_usage", {
-  month: varchar("month", { length: 7 }).primaryKey(),
+  /** "2026-12", or "r:2026-12" for the Routes API requests that bridge a silence (see roadSnap.service.ts). */
+  month: varchar("month", { length: 16 }).primaryKey(),
   requests: integer("requests").notNull().default(0),
 });

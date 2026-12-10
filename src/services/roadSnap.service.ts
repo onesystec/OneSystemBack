@@ -26,6 +26,11 @@ export type SnapResult =
       vertices: string;
       /** [time of a report in ms, index of its vertex in the line], ascending. */
       anchors: Array<[number, number]>;
+      /**
+       * Stretches of the line that are a guess, not the vehicle's own reports: where it went quiet for a while, the line goes by road from
+       * where the reports stopped to where they came back. Each is [vertex where the reports stopped, vertex where they came back].
+       */
+      estimated: Array<[number, number]>;
     }
   | { snapped: false; reason: "disabled" | "budget" | "too-long" | "no-data" | "error" };
 
@@ -41,6 +46,12 @@ const MAX_GAP_M = 1500;
 const CACHE_KEEP_DAYS = 60;
 const REQUEST_TIMEOUT_MS = 10_000;
 const METHOD_VERSION = "v1";
+// A silence is bridged by road only when it is short enough for the road between to be a fair guess (a vehicle that was switched off and
+// carried somewhere else is not), and long enough to show as a straight line on the map.
+export const BRIDGE_MIN_M = 300;
+export const BRIDGE_MAX_M = 40_000;
+export const BRIDGE_MAX_GAP_MS = 60 * 60_000;
+const BRIDGE_VERSION = "b1";
 
 /** Reports in time order without the repeats of a stop, split into pieces where there is a gap. */
 export function preparePieces(points: SnapPoint[]): SnapPoint[][] {
@@ -133,9 +144,10 @@ export function billingMonth(now = new Date()): string {
 }
 
 /** Takes `count` requests from the month's cap, all or none. False when they do not fit. */
-export async function reserveRequests(count: number, limit = env.ROAD_SNAP_MONTHLY_LIMIT, now = new Date()): Promise<boolean> {
+export async function reserveRequests(count: number, limit = env.ROAD_SNAP_MONTHLY_LIMIT, now = new Date(), counter = ""): Promise<boolean> {
   if (count <= 0) return true;
-  const month = billingMonth(now);
+  // The Roads API's count is under the month itself, the Routes API's (counter "r:") beside it: each has its own cap.
+  const month = `${counter}${billingMonth(now)}`;
   await db.insert(roadSnapUsage).values({ month, requests: 0 }).onConflictDoNothing();
   const taken = await db
     .update(roadSnapUsage)
@@ -157,11 +169,15 @@ export interface SnapStore {
   save(key: string, snap: ChunkSnap): Promise<void>;
   /** Takes `count` requests from the month's cap, all or none. False when they do not fit. */
   reserve(count: number): Promise<boolean>;
+  /** The same for the Routes API requests that bridge a silence, which have a cap of their own. */
+  reserveBridges?(count: number): Promise<boolean>;
 }
 
 export interface SnapConfig {
   apiKey: string | undefined;
   ask: (chunk: GeoPoint[], apiKey: string) => Promise<ChunkSnap>;
+  /** The road from one place to another (Google Routes API), as vertices: empty when there is none. Without it a silence stays a straight line. */
+  askRoute?: (from: GeoPoint, to: GeoPoint, apiKey: string) => Promise<Array<[number, number]>>;
 }
 
 let warnedAt = 0;
@@ -191,6 +207,34 @@ async function askGoogle(chunk: GeoPoint[], apiKey: string): Promise<ChunkSnap> 
   return { vertices, anchors };
 }
 
+let warnedRouteAt = 0;
+
+async function askGoogleRoute(from: GeoPoint, to: GeoPoint, apiKey: string): Promise<Array<[number, number]>> {
+  const place = (p: GeoPoint) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
+  const res = await fetch("https://routes.googleapis.com/directions/v2:computeRoutes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "routes.polyline.encodedPolyline" },
+    // No traffic: it is the cheapest kind of request, and the road is what matters here, not the time.
+    body: JSON.stringify({ origin: place(from), destination: place(to), travelMode: "DRIVE", routingPreference: "TRAFFIC_UNAWARE" }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  const body = (await res.json().catch(() => ({}))) as { routes?: Array<{ polyline?: { encodedPolyline?: string } }>; error?: { status?: string } };
+  if (!res.ok) {
+    if (Date.now() - warnedRouteAt > 60 * 60_000) {
+      warnedRouteAt = Date.now();
+      logger.warn({ status: res.status, google: body.error?.status }, "Routes API computeRoutes failed");
+    }
+    throw new Error(`Routes API HTTP ${res.status}`);
+  }
+  const encoded = body.routes?.[0]?.polyline?.encodedPolyline;
+  return encoded ? decodePolyline(encoded) : [];
+}
+
+export function bridgeKey(from: GeoPoint, to: GeoPoint): string {
+  const f = (p: GeoPoint) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`;
+  return createHash("sha1").update(`${BRIDGE_VERSION}|${f(from)}|${f(to)}`).digest("hex");
+}
+
 const dbStore: SnapStore = {
   async load(keys) {
     const found = new Map<string, ChunkSnap>();
@@ -205,6 +249,7 @@ const dbStore: SnapStore = {
     void purgeOld().catch(() => undefined);
   },
   reserve: (count) => reserveRequests(count),
+  reserveBridges: (count) => reserveRequests(count, env.ROUTE_FILL_MONTHLY_LIMIT, new Date(), "r:"),
 };
 
 const inFlight = new Map<string, Promise<SnapResult>>();
@@ -223,7 +268,7 @@ async function purgeOld(): Promise<void> {
 export function snapRoute(points: SnapPoint[], cacheId: string): Promise<SnapResult> {
   const pending = inFlight.get(cacheId);
   if (pending) return pending;
-  const work = snapWith(points, dbStore, { apiKey: env.GOOGLE_ROADS_API_KEY, ask: askGoogle });
+  const work = snapWith(points, dbStore, { apiKey: env.GOOGLE_ROADS_API_KEY, ask: askGoogle, askRoute: askGoogleRoute });
   inFlight.set(cacheId, work);
   void work.finally(() => inFlight.delete(cacheId));
   return work;
@@ -238,13 +283,68 @@ export async function snapWith(points: SnapPoint[], store: SnapStore, config: Sn
   }
 }
 
+/**
+ * The silences of a route: where one piece ends and the next begins (the vehicle went quiet, see preparePieces). `marked` are the chunks
+ * that start after one worth showing as a guess; `roads` has the road between for those short enough to guess. Each road is one Routes API
+ * request, kept like the rest, under a cap of its own; past it the silence stays a straight line, still marked.
+ */
+export async function bridgeSilences(
+  chunks: SnapPoint[][],
+  pieceOf: number[],
+  store: SnapStore,
+  config: SnapConfig,
+  apiKey: string,
+): Promise<{ marked: Set<number>; roads: Map<number, Array<[number, number]>> }> {
+  const marked = new Set<number>();
+  const roads = new Map<number, Array<[number, number]>>();
+  const todo: Array<{ c: number; from: SnapPoint; to: SnapPoint; key: string }> = [];
+  for (let c = 1; c < chunks.length; c++) {
+    if (pieceOf[c] === pieceOf[c - 1]) continue;
+    const prev = chunks[c - 1]!;
+    const from = prev[prev.length - 1]!;
+    const to = chunks[c]![0]!;
+    const distance = segmentLengthMeters(from, to);
+    if (distance < BRIDGE_MIN_M) continue;
+    marked.add(c);
+    if (distance <= BRIDGE_MAX_M && to.ts.getTime() - from.ts.getTime() <= BRIDGE_MAX_GAP_MS) todo.push({ c, from, to, key: bridgeKey(from, to) });
+  }
+  if (todo.length === 0 || !config.askRoute || !store.reserveBridges) return { marked, roads };
+
+  const known = await store.load([...new Set(todo.map((t) => t.key))]);
+  const missing = [...new Map(todo.filter((t) => !known.has(t.key)).map((t) => [t.key, t])).values()];
+  if (missing.length > 0 && (await store.reserveBridges(missing.length))) {
+    for (const t of missing) {
+      try {
+        const road = await config.askRoute(t.from, t.to, apiKey);
+        const snap: ChunkSnap = { vertices: road, anchors: [] };
+        known.set(t.key, snap);
+        await store.save(t.key, snap);
+      } catch (err) {
+        // One road that cannot be had leaves that silence straight; the route itself is still drawn.
+        logger.warn({ err }, "Bridging a silence of a route by road failed");
+      }
+    }
+  }
+  for (const t of todo) {
+    const snap = known.get(t.key);
+    if (snap && snap.vertices.length > 0) roads.set(t.c, snap.vertices);
+  }
+  return { marked, roads };
+}
+
 async function doSnap(points: SnapPoint[], store: SnapStore, config: SnapConfig): Promise<SnapResult> {
   if (!config.apiKey) return { snapped: false, reason: "disabled" };
   const pieces = preparePieces(points);
   if (pieces.length === 0) return { snapped: false, reason: "no-data" };
   if (pieces.reduce((n, p) => n + p.length, 0) > MAX_POINTS) return { snapped: false, reason: "too-long" };
 
-  const chunks = pieces.flatMap((piece) => chunkPiece(piece));
+  const pieceOf: number[] = [];
+  const chunks = pieces.flatMap((piece, pi) =>
+    chunkPiece(piece).map((chunk) => {
+      pieceOf.push(pi);
+      return chunk;
+    }),
+  );
   const keys = chunks.map((c) => chunkKey(c));
   const known = await store.load([...new Set(keys)]);
 
@@ -262,9 +362,18 @@ async function doSnap(points: SnapPoint[], store: SnapStore, config: SnapConfig)
     }
   }
 
+  const silences = await bridgeSilences(chunks, pieceOf, store, config, config.apiKey);
+
   const vertices: Array<[number, number]> = [];
   const anchors: Array<[number, number]> = [];
+  const estimated: Array<[number, number]> = [];
   chunks.forEach((chunk, c) => {
+    // Where the reports went quiet and came back: the line goes by road when it can be known, and the stretch is marked as a guess.
+    if (silences.marked.has(c)) {
+      const from = vertices.length - 1;
+      vertices.push(...(silences.roads.get(c) ?? []));
+      estimated.push([from, vertices.length]);
+    }
     const snap = known.get(keys[c]!)!;
     // A chunk starts on the last point of the one before: its first vertex is already there.
     const isJoin = c > 0 && chunk[0] === chunks[c - 1]![chunks[c - 1]!.length - 1];
@@ -279,5 +388,5 @@ async function doSnap(points: SnapPoint[], store: SnapStore, config: SnapConfig)
     }
   });
   anchors.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-  return { snapped: true, vertices: encodePolyline(vertices), anchors };
+  return { snapped: true, vertices: encodePolyline(vertices), anchors, estimated };
 }

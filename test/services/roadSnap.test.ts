@@ -143,3 +143,81 @@ describe("snapping a route", () => {
     expect(decodePolyline(result.vertices)).toHaveLength(10);
   });
 });
+
+describe("silences of a route", () => {
+  // Two stretches of driving with the vehicle quiet in between: 30 minutes and 4 km.
+  const withSilence = () => {
+    const before = track(5);
+    const after = track(5).map((p, i) => ({ ...p, lat: 45.5 + (4 * 1000 + i * 80) / M + 0.05, ts: new Date(p.ts.getTime() + 30 * 60_000) }));
+    return [...before, ...after];
+  };
+  const road = (from: { lat: number; lng: number }, to: { lat: number; lng: number }): Array<[number, number]> => [
+    [from.lat, from.lng],
+    [(from.lat + to.lat) / 2, 9.21],
+    [to.lat, to.lng],
+  ];
+  let routesAsked: number;
+  let bridgesUsed: number;
+  let bridgeLimit: number;
+
+  beforeEach(() => {
+    routesAsked = 0;
+    bridgesUsed = 0;
+    bridgeLimit = 5000;
+    store.reserveBridges = async (count) => {
+      if (bridgesUsed + count > bridgeLimit) return false;
+      bridgesUsed += count;
+      return true;
+    };
+    config.askRoute = async (from, to) => {
+      routesAsked++;
+      return road(from, to);
+    };
+  });
+
+  it("draws the road between where the reports stopped and came back, and marks it as a guess", async () => {
+    const result = await snapWith(withSilence(), store, config);
+    if (!result.snapped) throw new Error("not snapped");
+    const line = decodePolyline(result.vertices);
+    expect(routesAsked).toBe(1);
+    expect(result.estimated).toHaveLength(1);
+    const [from, to] = result.estimated[0]!;
+    expect(to - from).toBe(4); // the 3 vertices of the road plus the step into the next report
+    expect(line).toHaveLength(10 + 3);
+    expect(result.anchors).toHaveLength(10);
+  });
+
+  it("keeps the road, so the same route a second time costs nothing", async () => {
+    await snapWith(withSilence(), store, config);
+    await snapWith(withSilence(), store, config);
+    expect(routesAsked).toBe(1);
+    expect(bridgesUsed).toBe(1);
+  });
+
+  it("leaves a straight, marked line when the cap of the month is reached", async () => {
+    bridgeLimit = 0;
+    const result = await snapWith(withSilence(), store, config);
+    if (!result.snapped) throw new Error("not snapped");
+    expect(routesAsked).toBe(0);
+    expect(result.estimated).toHaveLength(1);
+    expect(result.estimated[0]![1] - result.estimated[0]![0]).toBe(1);
+    expect(decodePolyline(result.vertices)).toHaveLength(10);
+  });
+
+  it("leaves the silence straight when Google cannot give the road, without losing the route", async () => {
+    config.askRoute = async () => {
+      throw new Error("Routes API HTTP 403");
+    };
+    const result = await snapWith(withSilence(), store, config);
+    expect(result.snapped).toBe(true);
+    if (result.snapped) expect(result.estimated).toHaveLength(1);
+  });
+
+  it("does not guess a road over a silence of hours", async () => {
+    const late = withSilence().map((p, i) => (i >= 5 ? { ...p, ts: new Date(p.ts.getTime() + 5 * 3600_000) } : p));
+    const result = await snapWith(late, store, config);
+    if (!result.snapped) throw new Error("not snapped");
+    expect(routesAsked).toBe(0);
+    expect(result.estimated).toHaveLength(1);
+  });
+});

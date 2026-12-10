@@ -102,6 +102,10 @@ const envSchema = z.object({
   // the rest, so ROAD_SNAP_MONTHLY_LIMIT stops the calls for the month when it is reached (4,500 keeps it at 0 USD); raise it to pay for more.
   GOOGLE_ROADS_API_KEY: z.string().optional(),
   ROAD_SNAP_MONTHLY_LIMIT: z.coerce.number().int().min(0).default(4500),
+  // The road that bridges a silence of a route (Google Routes API, "Compute Routes Essentials", the same key as the Roads API's, with the Routes API
+  // enabled for it). Google gives 10,000 requests a month free: ROUTE_FILL_MONTHLY_LIMIT stops them for the month at 5,000. Without the API
+  // enabled the silences stay straight lines, marked as a guess.
+  ROUTE_FILL_MONTHLY_LIMIT: z.coerce.number().int().min(0).default(5000),
 });
 
 const parsed = envSchema.safeParse(process.env);
