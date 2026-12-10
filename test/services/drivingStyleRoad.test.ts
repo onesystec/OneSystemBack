@@ -52,7 +52,7 @@ beforeAll(async () => {
     create table vehicles (id uuid primary key, device_id uuid);
     create table devices (id uuid primary key, green_driving_since timestamptz);
     create table vehicle_device_assignments (vehicle_id uuid not null, device_id uuid not null, from_ts timestamptz not null, to_ts timestamptz);
-    create table toll_plazas (id uuid primary key, osm_key text, name text, operator text, lat double precision, lng double precision, points jsonb default '[]');
+    create table toll_plazas (id uuid primary key, osm_key text, name text, operator text, lat double precision, lng double precision, points jsonb default '[]', gate_roads jsonb);
     insert into vehicles (id, device_id) values ('${VEH_FAST}', '${DEV_FAST}'), ('${VEH_SLOW}', '${DEV_SLOW}');
   `);
   // The migration as shipped.

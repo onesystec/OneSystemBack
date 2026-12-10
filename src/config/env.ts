@@ -97,6 +97,11 @@ const envSchema = z.object({
   // OSRM_BASE_URL at your own server for heavier use: the public one is a best-effort demo.
   OSRM_BASE_URL: z.string().url().default("https://router.project-osrm.org"),
   ETA_TRAFFIC_FACTOR: z.coerce.number().min(1).max(3).default(1.15),
+  // Draws a route on the streets in Storico (Google Roads API, "Snap to Roads"). A SERVER key (not the browser's) with the Roads API
+  // enabled. Unset, routes keep being drawn with straight lines between reports. Google gives 5,000 requests a month free and bills
+  // the rest, so ROAD_SNAP_MONTHLY_LIMIT stops the calls for the month when it is reached (4,500 keeps it at 0 USD); raise it to pay for more.
+  GOOGLE_ROADS_API_KEY: z.string().optional(),
+  ROAD_SNAP_MONTHLY_LIMIT: z.coerce.number().int().min(0).default(4500),
 });
 
 const parsed = envSchema.safeParse(process.env);

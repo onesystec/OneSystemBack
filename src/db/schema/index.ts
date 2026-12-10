@@ -29,3 +29,4 @@ export * from "./vehicleRoadDriving.js";
 export * from "./vehicleShareLinks.js";
 export * from "./reportSchedules.js";
 export * from "./trustedDevices.js";
+export * from "./roadSnap.js";
