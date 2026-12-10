@@ -13,3 +13,16 @@ export async function getUserModules(userId: string): Promise<ModuleKey[]> {
     .limit(1);
   return row ? resolveModules(row.role, row.modules, row.orgModules) : [];
 }
+
+/**
+ * Whether a section is one OneSystec's person may use on another organization's thing: `targetOrgId` is the client that owns the vehicle
+ * (see scopeToOwningClient), not the person's own account. It goes by what that client has (null = everything), so the account of OneSystec
+ * itself does not need every section to look at a client's.
+ */
+export async function clientHasAnyModule(userId: string, targetOrgId: string, modules: readonly ModuleKey[]): Promise<boolean> {
+  const [own] = await db.select({ orgId: users.orgId }).from(users).where(eq(users.id, userId)).limit(1);
+  if (!own || own.orgId === targetOrgId) return false;
+  const [target] = await db.select({ modules: organizations.modules }).from(organizations).where(eq(organizations.id, targetOrgId)).limit(1);
+  if (!target) return false;
+  return target.modules === null || modules.some((module) => target.modules!.includes(module));
+}

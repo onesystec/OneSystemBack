@@ -4,7 +4,7 @@ import { authenticateApiKey, looksLikeApiKey } from "../../services/apiKey.servi
 import type { ModuleKey } from "../../services/modules.js";
 import { isSessionRevoked } from "../../services/userSession.service.js";
 import type { JwtPayload } from "../types.js";
-import { getUserModules } from "../../services/userModules.service.js";
+import { clientHasAnyModule, getUserModules } from "../../services/userModules.service.js";
 import { METODOS_LECTURA } from "../../services/gmnlPase.js";
 
 // Vehicle-data reads that existing integrations already call with an API key before /v1
@@ -170,6 +170,8 @@ export function requireModule(...modules: ModuleKey[]) {
     if (request.apiKeyId) return;
     const granted = await getUserModules(request.user.userId);
     if (!modules.some((module) => granted.includes(module))) {
+      // OneSystec's people looking at one client's vehicle (the request was carried out on that client): the client's sections count, not those of OneSystec's own account.
+      if (request.user.orgId && (await seesAllClients(request)) && (await clientHasAnyModule(request.user.userId, request.user.orgId, modules))) return;
       await reply.code(403).send({ error: "Esta sección no está habilitada para tu cuenta" });
     }
   };
