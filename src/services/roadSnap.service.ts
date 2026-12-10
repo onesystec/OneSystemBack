@@ -32,7 +32,7 @@ export type SnapResult =
 /** The Roads API takes at most 100 points a request. */
 export const CHUNK_SIZE = 100;
 /** A route with more points than this (after dropping those of a stop) is not asked for: it would use too much of the month. */
-export const MAX_POINTS = 3000;
+export const MAX_POINTS = 4000;
 // A vehicle standing still reports the same place over and over: those reports add cost and nothing to the line.
 const MIN_STEP_M = 15;
 // Over a gap like this the reports say nothing about the road in between: the line is not asked to follow one.

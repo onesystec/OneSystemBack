@@ -15,7 +15,7 @@ export async function roadSnapRoutes(app: FastifyInstance): Promise<void> {
   app.addHook("onRequest", requireAuth);
   app.addHook("preHandler", requireModule("historial"));
 
-  // A route of Storico drawn on the streets. Only Storico calls this (and only for the route on its map): see services/roadSnap.service.ts
+  // A route of Storico drawn on the streets (Storico asks for one day, or one trip, at a time: a day's answer is kept for good). Only Storico calls this: see services/roadSnap.service.ts
   // for why, and for what happens past the monthly cap (it answers snapped:false and the map keeps its straight lines).
   app.get(
     "/vehicles/:id/snapped-route",
@@ -43,7 +43,7 @@ export async function roadSnapRoutes(app: FastifyInstance): Promise<void> {
       const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
       if (windows.length === 0) return { snapped: false, reason: "no-data" };
 
-      const history = await getPositionHistory({ windows, from: parsed.data.from, to: parsed.data.to, limit: 5000 });
+      const history = await getPositionHistory({ windows, from: parsed.data.from, to: parsed.data.to, maxPoints: 5000 });
       const points = history.map((p) => ({ lat: p.lat, lng: p.lng, ts: p.ts }));
       return snapRoute(points, `${vehicle.id}|${parsed.data.from.getTime()}|${parsed.data.to?.getTime() ?? ""}`);
     },

@@ -124,7 +124,7 @@ describe("snapping a route", () => {
   });
 
   it("does not ask for a route too long to afford", async () => {
-    expect(await snapWith(track(3200, 40), store, config)).toEqual({ snapped: false, reason: "too-long" });
+    expect(await snapWith(track(4200, 40), store, config)).toEqual({ snapped: false, reason: "too-long" });
     expect(asked).toBe(0);
   });
 
