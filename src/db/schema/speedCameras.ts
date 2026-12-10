@@ -1,4 +1,4 @@
-import { doublePrecision, integer, pgTable, uuid, varchar } from "drizzle-orm/pg-core";
+import { boolean, doublePrecision, integer, pgTable, smallint, uuid, varchar } from "drizzle-orm/pg-core";
 
 /**
  * Fixed speed cameras (autovelox, Tutor/SICVE points), seeded once from OpenStreetMap (see scripts/seedSpeedCameras.ts) —
@@ -14,6 +14,13 @@ export const speedCameras = pgTable("speed_cameras", {
   /** The limit the camera enforces in km/h, when the map data has it. */
   maxspeed: integer("maxspeed"),
   name: varchar("name", { length: 150 }),
+  /**
+   * The road the camera watches: the direction (degrees clockwise from north, 0-359) in which its traffic travels, taken from the OSM
+   * way beside it (see src/services/speedCameraRoad.ts). Null when no road was found next to it: the camera then matches any heading.
+   */
+  heading: smallint("heading"),
+  /** True when that road is one-way (a motorway carriageway): only traffic going `heading` is the camera's. Otherwise both ways are. */
+  oneway: boolean("oneway"),
 });
 
 export type SpeedCamera = typeof speedCameras.$inferSelect;

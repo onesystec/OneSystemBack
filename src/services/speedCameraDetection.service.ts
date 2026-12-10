@@ -1,6 +1,7 @@
 import { logger } from "../config/logger.js";
 import { db } from "../db/client.js";
 import { speedCameras, type SpeedCamera } from "../db/schema/index.js";
+import { bearingDeg, headingMatches } from "./speedCameraRoad.js";
 import { PointGrid, segmentLengthMeters, segmentPointDistance } from "./tollGeometry.js";
 
 /**
@@ -20,6 +21,9 @@ const DEDUPE_WINDOW_MS = 10 * 60_000;
 const CAMERA_CACHE_TTL_MS = 6 * 60 * 60_000;
 // Grid search padding (degrees): detection radius at any Italian latitude.
 const GRID_MARGIN_DEG = 0.001;
+// The heading of a stretch is only trusted when it is long enough for GPS noise not to turn it, and short enough not to cut a curve.
+const HEADING_MIN_SEGMENT_M = 20;
+const HEADING_MAX_SEGMENT_M = 1000;
 
 export interface CameraTrackPoint {
   lat: number;
@@ -41,11 +45,17 @@ export function findCameraHits(points: CameraTrackPoint[], grid: PointGrid<Speed
     const b = points[i]!;
     const dtMs = b.ts.getTime() - a.ts.getTime();
     if (dtMs <= 0 || dtMs > MAX_GAP_MS) continue;
-    if (segmentLengthMeters(a, b) / (dtMs / 1000) < MIN_AVG_SPEED_MS) continue;
+    const lengthM = segmentLengthMeters(a, b);
+    if (lengthM / (dtMs / 1000) < MIN_AVG_SPEED_MS) continue;
+    const trusted = lengthM >= HEADING_MIN_SEGMENT_M && lengthM <= HEADING_MAX_SEGMENT_M;
+    const heading = trusted ? bearingDeg(a, b) : null;
 
     for (const camera of grid.near(a, b, GRID_MARGIN_DEG)) {
       const { distanceM, t } = segmentPointDistance(a, b, camera);
       if (distanceM > DETECTION_RADIUS_M) continue;
+      // Near is not enough: the road that crosses under a motorway, or its other carriageway, is also within a few metres of the camera.
+      // Where the road the camera watches is known (see speedCameraRoad.ts), the vehicle must be driving along it, the right way.
+      if (heading !== null && typeof camera.heading === "number" && !headingMatches({ heading: camera.heading, oneway: camera.oneway ?? false }, heading)) continue;
       hits.push({ camera, ts: new Date(a.ts.getTime() + t * dtMs), distanceM });
     }
   }
