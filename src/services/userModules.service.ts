@@ -26,3 +26,12 @@ export async function clientHasAnyModule(userId: string, targetOrgId: string, mo
   if (!target) return false;
   return target.modules === null || modules.some((module) => target.modules!.includes(module));
 }
+
+/**
+ * The sections of the account OneSystec is managing (`actingAs`): what an admin of that client has, within what OneSystec allows it. The
+ * person's own sections (OneSystec's) say nothing about what can be done on the client's account.
+ */
+export async function getManagedClientModules(orgId: string): Promise<ModuleKey[]> {
+  const [org] = await db.select({ modules: organizations.modules }).from(organizations).where(eq(organizations.id, orgId)).limit(1);
+  return org ? resolveModules("admin", null, org.modules) : [];
+}

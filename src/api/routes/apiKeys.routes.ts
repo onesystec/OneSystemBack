@@ -4,7 +4,7 @@ import { zodToJsonSchema } from "zod-to-json-schema";
 import type { ApiKey } from "../../db/schema/index.js";
 import { createApiKey, listApiKeys, revokeApiKey } from "../../services/apiKey.service.js";
 import { API_KEY_SCOPES, DEFAULT_API_KEY_SCOPES, sanitizeApiKeyScopes } from "../../services/apiKeyScopes.js";
-import { getUserModules } from "../../services/userModules.service.js";
+import { getManagedClientModules, getUserModules } from "../../services/userModules.service.js";
 import { fleetGroupExists } from "../../services/vehicle.service.js";
 import { isHonouredLoginToken, rejectViewOnlyWrites, requireRole } from "../middlewares/auth.middleware.js";
 
@@ -96,7 +96,8 @@ export async function apiKeysRoutes(app: FastifyInstance): Promise<void> {
 
       // A key cannot be given data from a section the account itself does not have (OneSystec may take Peajes or Storico away from a client).
       const scopes = parsed.data.scopes ? sanitizeApiKeyScopes(parsed.data.scopes) : [...DEFAULT_API_KEY_SCOPES];
-      const granted = await getUserModules(request.user.userId);
+      // OneSystec managing a client creates the key on the client's account: what that account has is what counts.
+      const granted = request.user.actingAs ? await getManagedClientModules(request.user.orgId) : await getUserModules(request.user.userId);
       if (scopes.includes("tolls") && !granted.includes("peajes")) {
         return reply.code(403).send({ error: "Tu cuenta no tiene la sección Peajes: no puedes dar ese permiso" });
       }
