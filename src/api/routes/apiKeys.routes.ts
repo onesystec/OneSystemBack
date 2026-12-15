@@ -100,7 +100,7 @@ export async function apiKeysRoutes(app: FastifyInstance): Promise<void> {
       if (scopes.includes("tolls") && !granted.includes("peajes")) {
         return reply.code(403).send({ error: "Tu cuenta no tiene la sección Peajes: no puedes dar ese permiso" });
       }
-      if (scopes.includes("speed_cameras") && !granted.includes("historial")) {
+      if ((scopes.includes("speed_cameras") || scopes.includes("incidents") || scopes.includes("camera_fines")) && !granted.includes("historial")) {
         return reply.code(403).send({ error: "Tu cuenta no tiene la sección Storico: no puedes dar ese permiso" });
       }
 

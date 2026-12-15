@@ -6,12 +6,14 @@ import { db } from "../../db/client.js";
 import { speedCameras, tollPlazas } from "../../db/schema/index.js";
 import { getApiKey } from "../../services/apiKey.service.js";
 import { sanitizeApiKeyScopes } from "../../services/apiKeyScopes.js";
-import { DEFAULT_SPEED_LIMIT_KMH, DRIVING_RULES, getDrivingStyle } from "../../services/drivingStyle.service.js";
+import { DEFAULT_SPEED_LIMIT_KMH, DRIVING_RULES, getDrivingStyle, getIncidentsBetween, MAX_INCIDENTS } from "../../services/drivingStyle.service.js";
 import { MAX_WINDOW_DAYS, resolveDrivingWindow } from "../../services/drivingWindow.js";
 import { getDeviceEvents, getPositionHistory } from "../../services/position.service.js";
 import { getVehicleDeviceWindows } from "../../services/vehicleAssignment.service.js";
 import { listPublicVehicles, toPublicEvent, toPublicPosition } from "../../services/publicVehicle.service.js";
-import { getVehicleForOrg } from "../../services/vehicle.service.js";
+import { getCameraFines } from "../../services/speedCameraFines.service.js";
+import { getVehicleForOrg, listVehiclesForOrg } from "../../services/vehicle.service.js";
+import type { Vehicle } from "../../db/schema/index.js";
 import { requireApiKey } from "../middlewares/auth.middleware.js";
 import { rateLimitApiKey } from "../middlewares/rateLimit.js";
 
@@ -193,6 +195,137 @@ const WINDOW_DOC =
   "aunque `scores` sea null (p. ej. `insufficient_data` por menos de 20 km): así puedes sumar incidentes y km de varios " +
   "tramos y calcular el puntaje con la misma fórmula. Una categoría que el dispositivo no puede detectar viene como null. ";
 
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Driving events and red speed cameras, per vehicle or for the whole fleet.
+
+const FLEET_RANGE_DAYS = 7;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FLEET_CONCURRENCY = 3;
+
+const eventsRange = z.object({ from: z.coerce.date(), to: z.coerce.date() });
+
+const eventsRangeDoc = {
+  type: "object",
+  required: ["from", "to"],
+  properties: {
+    from: { type: "string", format: "date-time", description: "Inicio del tramo (ISO 8601, inclusive)" },
+    to: { type: "string", format: "date-time", description: "Fin del tramo (ISO 8601, inclusive)" },
+  },
+} as const;
+
+/** The range of a request, or the error to send back. */
+function parseEventsRange(query: unknown, maxDays: number): { ok: true; from: Date; to: Date } | { ok: false; error: string } {
+  const parsed = eventsRange.safeParse(query);
+  if (!parsed.success) return { ok: false, error: "`from` y `to` son obligatorios y deben ser fechas ISO 8601, p. ej. 2026-12-01T00:00:00Z" };
+  const { from, to } = parsed.data;
+  if (to <= from) return { ok: false, error: "`to` debe ser posterior a `from`" };
+  if (to.getTime() - from.getTime() > maxDays * DAY_MS) return { ok: false, error: `El tramo no puede superar ${maxDays} días` };
+  return { ok: true, from, to };
+}
+
+/** Runs `work` on every item, a few at a time, keeping the order. */
+async function mapLimit<T, R>(items: readonly T[], limit: number, work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = new Array(items.length);
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        results[index] = await work(items[index]!);
+      }
+    }),
+  );
+  return results;
+}
+
+const INCIDENT_TYPES = ["speeding", "harshBraking", "harshAcceleration", "harshCornering"] as const;
+
+const incidentSchema = {
+  type: "object",
+  properties: {
+    type: { type: "string", enum: INCIDENT_TYPES, description: "speeding = exceso de velocidad; harshBraking = frenada brusca; harshAcceleration = aceleración brusca; harshCornering = giro brusco" },
+    ts: { type: "string", format: "date-time" },
+    lat: { type: "number" },
+    lng: { type: "number" },
+    speedKmh: { type: "number", description: "Velocidad (en un exceso de velocidad, el pico)" },
+    fromSpeedKmh: { type: "number", nullable: true, description: "Velocidad de partida, en frenadas y aceleraciones bruscas" },
+    turnAngleDeg: { type: "number", nullable: true, description: "Ángulo del giro, en giros bruscos" },
+    speedLimitKmh: { type: "number", description: "Límite con el que se evaluó (el de la vía en excesos de velocidad)" },
+  },
+} as const;
+
+const vehicleIdentityProperties = {
+  vehicleId: { type: "string", format: "uuid" },
+  name: { type: "string" },
+  plate: { type: "string", nullable: true },
+  fleetGroup: { type: "string", nullable: true },
+} as const;
+
+const vehicleIncidentsProperties = {
+  ...vehicleIdentityProperties,
+  total: { type: "integer" },
+  counts: {
+    type: "object",
+    properties: { speeding: { type: "integer" }, harshBraking: { type: "integer" }, harshAcceleration: { type: "integer" }, harshCornering: { type: "integer" } },
+  },
+  truncated: { type: "boolean", description: `true si hubo más de ${MAX_INCIDENTS} eventos: solo se devuelven los más recientes. Pide un tramo más corto.` },
+  incidents: { type: "array", items: incidentSchema, description: "De más antiguo a más reciente" },
+} as const;
+
+const cameraFineSchema = {
+  type: "object",
+  properties: {
+    ts: { type: "string", format: "date-time", description: "Cuándo pasó por la telecámara" },
+    cameraId: { type: "string", format: "uuid" },
+    name: { type: "string", nullable: true },
+    lat: { type: "number" },
+    lng: { type: "number" },
+    limitKmh: { type: "number", description: "Límite que controla la telecámara" },
+    speedKmh: { type: "number", description: "Velocidad del vehículo al pasar" },
+    overByKmh: { type: "number", description: "Cuánto superó el límite" },
+  },
+} as const;
+
+const vehicleCameraFinesProperties = {
+  ...vehicleIdentityProperties,
+  total: { type: "integer" },
+  truncated: { type: "boolean", description: "true si el tramo tenía demasiados reportes para leerlo entero: pide un tramo más corto." },
+  fines: { type: "array", items: cameraFineSchema, description: "De más antiguo a más reciente" },
+} as const;
+
+function identityOf(vehicle: Vehicle) {
+  return { vehicleId: vehicle.id, name: vehicle.name, plate: vehicle.plate, fleetGroup: vehicle.fleetGroup };
+}
+
+async function incidentsOfVehicle(vehicle: Vehicle, from: Date, to: Date) {
+  const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
+  const list = await getIncidentsBetween(windows, from, to, vehicle.speedLimitKmh ?? DEFAULT_SPEED_LIMIT_KMH, { roadOf: vehicle.id, harsh: true, calibrated: true });
+  const counts = { speeding: 0, harshBraking: 0, harshAcceleration: 0, harshCornering: 0 };
+  for (const incident of list) counts[incident.type]++;
+  return {
+    ...identityOf(vehicle),
+    total: list.length,
+    counts,
+    truncated: list.length >= MAX_INCIDENTS,
+    incidents: list.map((i) => ({
+      type: i.type,
+      ts: i.ts,
+      lat: i.lat,
+      lng: i.lng,
+      speedKmh: i.speed,
+      fromSpeedKmh: i.fromSpeed,
+      turnAngleDeg: i.angleDelta,
+      speedLimitKmh: i.speedLimit,
+    })),
+  };
+}
+
+async function cameraFinesOfVehicle(vehicle: Vehicle, from: Date, to: Date) {
+  const windows = await getVehicleDeviceWindows(vehicle.id, vehicle.deviceId);
+  const { fines, truncated } = windows.length === 0 ? { fines: [], truncated: false } : await getCameraFines(windows, from, to);
+  return { ...identityOf(vehicle), total: fines.length, truncated, fines };
+}
+
 const DOCS_HTML = `<!doctype html>
 <html lang="es">
   <head>
@@ -232,6 +365,8 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
         { name: "Posiciones", description: "Histórico de posiciones y eventos" },
         { name: "Estilo de conducción", description: "Puntajes de manejo (1-100) por vehículo" },
         { name: "Peajes", description: "Ubicación de los peajes (solo con el permiso «peajes» de la key)" },
+        { name: "Eventos de conducción", description: "Excesos de velocidad y maniobras bruscas de cada vehículo (solo con el permiso «incidents» de la key)" },
+        { name: "Telecámaras rojas", description: "Telecámaras de velocidad que cada vehículo pasó por encima del límite: posibles multas (solo con el permiso «camera_fines» de la key)" },
         { name: "Telecámaras", description: "Ubicación de las telecámaras de velocidad (solo con el permiso «speed_cameras» de la key)" },
       ],
       components: {
@@ -258,7 +393,7 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
           description:
             "`access: \"all\"` = ve toda la flota de la organización. `access: \"area\"` = solo ve los vehículos de `area`. " +
             "`scopes` = qué datos puede leer: `vehicles` (vehículos, posiciones, eventos y estilo de conducción), `tolls` (ubicación de peajes), " +
-            "`speed_cameras` (ubicación de telecámaras de velocidad). Fuera de esos permisos la API responde 403.",
+            "`speed_cameras` (ubicación de telecámaras de velocidad), `incidents` (eventos de conducción), `camera_fines` (telecámaras rojas). Fuera de esos permisos la API responde 403.",
           security: DOC_SECURITY,
           response: {
             200: {
@@ -268,7 +403,7 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
                 keyPrefix: { type: "string" },
                 access: { type: "string", enum: ["all", "area"] },
                 area: { type: "string", nullable: true },
-                scopes: { type: "array", items: { type: "string", enum: ["vehicles", "tolls", "speed_cameras"] } },
+                scopes: { type: "array", items: { type: "string", enum: ["vehicles", "tolls", "speed_cameras", "incidents", "camera_fines"] } },
               },
             },
             ...ERRORS,
@@ -344,6 +479,124 @@ export async function publicApiRoutes(app: FastifyInstance): Promise<void> {
         },
       },
       async () => db.select({ id: speedCameras.id, lat: speedCameras.lat, lng: speedCameras.lng, maxspeed: speedCameras.maxspeed, name: speedCameras.name }).from(speedCameras),
+    );
+
+    secured.get(
+      "/vehicles/:id/incidents",
+      {
+        schema: {
+          tags: ["Eventos de conducción"],
+          summary: "Eventos de conducción de un vehículo: excesos de velocidad y frenadas, aceleraciones y giros bruscos",
+          description:
+            "Requiere el permiso `incidents` de la key. Cada evento trae fecha y hora, ubicación y las velocidades implicadas. " +
+            "El exceso de velocidad se evalúa con el límite de cada vía. Máximo 31 días por consulta; si hay más de " +
+            `${MAX_INCIDENTS} eventos solo se devuelven los más recientes (\`truncated: true\`): pide un tramo más corto.`,
+          security: DOC_SECURITY,
+          params: idParams,
+          querystring: eventsRangeDoc,
+          response: { 200: { type: "object", properties: { from: { type: "string", format: "date-time" }, to: { type: "string", format: "date-time" }, ...vehicleIncidentsProperties } }, ...ERRORS },
+        },
+      },
+      async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const range = parseEventsRange(request.query, MAX_WINDOW_DAYS);
+        if (!range.ok) return reply.code(400).send({ error: range.error });
+        const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
+        if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+        return { from: range.from, to: range.to, ...(await incidentsOfVehicle(vehicle, range.from, range.to)) };
+      },
+    );
+
+    secured.get(
+      "/incidents",
+      {
+        schema: {
+          tags: ["Eventos de conducción"],
+          summary: "Eventos de conducción de toda la flota",
+          description:
+            "Requiere el permiso `incidents` de la key. Lo mismo que `/v1/vehicles/{id}/incidents`, para todos los vehículos que ve la key " +
+            `(los que no tuvieron eventos vienen con la lista vacía). Máximo ${FLEET_RANGE_DAYS} días por consulta.`,
+          security: DOC_SECURITY,
+          querystring: eventsRangeDoc,
+          response: {
+            200: {
+              type: "object",
+              properties: {
+                from: { type: "string", format: "date-time" },
+                to: { type: "string", format: "date-time" },
+                vehicles: { type: "array", items: { type: "object", properties: vehicleIncidentsProperties } },
+              },
+            },
+            ...ERRORS,
+          },
+        },
+      },
+      async (request, reply) => {
+        const range = parseEventsRange(request.query, FLEET_RANGE_DAYS);
+        if (!range.ok) return reply.code(400).send({ error: range.error });
+        const fleet = await listVehiclesForOrg(request.user.orgId, request.user.allowedArea);
+        const vehicles = await mapLimit(fleet, FLEET_CONCURRENCY, (vehicle) => incidentsOfVehicle(vehicle, range.from, range.to));
+        return { from: range.from, to: range.to, vehicles };
+      },
+    );
+
+    secured.get(
+      "/vehicles/:id/speed-camera-fines",
+      {
+        schema: {
+          tags: ["Telecámaras rojas"],
+          summary: "Telecámaras rojas de un vehículo: pasos por encima del límite (posibles multas)",
+          description:
+            "Requiere el permiso `camera_fines` de la key. Un paso es rojo si la velocidad del vehículo fue **mayor** que el límite de la telecámara " +
+            "(a 90 en una de 90 no cuenta; a 91 sí). La velocidad es la del reporte GPS más cercano al paso, y no se lista un paso sin reporte a menos de " +
+            "2 minutos ni una telecámara de la que no se conoce el límite. Es una **posible** multa, no una multa confirmada. Máximo 31 días por consulta.",
+          security: DOC_SECURITY,
+          params: idParams,
+          querystring: eventsRangeDoc,
+          response: { 200: { type: "object", properties: { from: { type: "string", format: "date-time" }, to: { type: "string", format: "date-time" }, ...vehicleCameraFinesProperties } }, ...ERRORS },
+        },
+      },
+      async (request, reply) => {
+        const { id } = request.params as { id: string };
+        const range = parseEventsRange(request.query, MAX_WINDOW_DAYS);
+        if (!range.ok) return reply.code(400).send({ error: range.error });
+        const vehicle = await getVehicleForOrg(request.user.orgId, id, request.user.allowedArea);
+        if (!vehicle) return reply.code(404).send({ error: "Vehicle not found" });
+        return { from: range.from, to: range.to, ...(await cameraFinesOfVehicle(vehicle, range.from, range.to)) };
+      },
+    );
+
+    secured.get(
+      "/speed-camera-fines",
+      {
+        schema: {
+          tags: ["Telecámaras rojas"],
+          summary: "Telecámaras rojas de toda la flota (posibles multas)",
+          description:
+            "Requiere el permiso `camera_fines` de la key. Lo mismo que `/v1/vehicles/{id}/speed-camera-fines`, para todos los vehículos que ve la key " +
+            `(los que no tuvieron ninguna vienen con la lista vacía). Máximo ${FLEET_RANGE_DAYS} días por consulta.`,
+          security: DOC_SECURITY,
+          querystring: eventsRangeDoc,
+          response: {
+            200: {
+              type: "object",
+              properties: {
+                from: { type: "string", format: "date-time" },
+                to: { type: "string", format: "date-time" },
+                vehicles: { type: "array", items: { type: "object", properties: vehicleCameraFinesProperties } },
+              },
+            },
+            ...ERRORS,
+          },
+        },
+      },
+      async (request, reply) => {
+        const range = parseEventsRange(request.query, FLEET_RANGE_DAYS);
+        if (!range.ok) return reply.code(400).send({ error: range.error });
+        const fleet = await listVehiclesForOrg(request.user.orgId, request.user.allowedArea);
+        const vehicles = await mapLimit(fleet, FLEET_CONCURRENCY, (vehicle) => cameraFinesOfVehicle(vehicle, range.from, range.to));
+        return { from: range.from, to: range.to, vehicles };
+      },
     );
 
     secured.get(

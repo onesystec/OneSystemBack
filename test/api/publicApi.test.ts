@@ -4,6 +4,9 @@ import { FixedWindowLimiter } from "../../src/api/middlewares/rateLimit.js";
 import { isApiKeyRequestAllowed } from "../../src/api/middlewares/auth.middleware.js";
 import { scoreFromRate, scoreGrade, summarize, type RawStats } from "../../src/services/drivingStyle.service.js";
 import { sanitizeApiKeyScopes, scopeForApiPath } from "../../src/services/apiKeyScopes.js";
+import { redPasses, speedNear } from "../../src/services/speedCameraFines.service.js";
+import type { CameraHit } from "../../src/services/speedCameraDetection.service.js";
+import type { SpeedCamera } from "../../src/db/schema/index.js";
 import { ignitionFrom, toPublicPosition } from "../../src/services/publicVehicle.service.js";
 
 const KEY = "osk_live_0000000000000000000000000000000000000000000000";
@@ -249,6 +252,76 @@ describe("API key scopes", () => {
     // Not logged in: the key-management routes answer 401 before looking at the body.
     const res = await app.inject({ method: "POST", url: "/api-keys", payload: { name: "x", scopes: [] } });
     expect(res.statusCode).toBe(401);
+    await app.close();
+  });
+});
+
+describe("API key scopes of events and red cameras", () => {
+  it("ask for their own scope, whatever the vehicle", () => {
+    expect(scopeForApiPath("/v1/incidents?from=a&to=b")).toBe("incidents");
+    expect(scopeForApiPath(`/v1/vehicles/${UUID}/incidents`)).toBe("incidents");
+    expect(scopeForApiPath("/v1/speed-camera-fines")).toBe("camera_fines");
+    expect(scopeForApiPath(`/v1/vehicles/${UUID}/speed-camera-fines?from=a`)).toBe("camera_fines");
+    // the vehicle reads stay under "vehicles"
+    expect(scopeForApiPath(`/v1/vehicles/${UUID}/positions`)).toBe("vehicles");
+  });
+
+  it("keep the new scopes when sanitizing", () => {
+    expect(sanitizeApiKeyScopes(["camera_fines", "incidents", "x"])).toEqual(["incidents", "camera_fines"]);
+  });
+
+  it("refuse /v1 incidents and fines without a key", async () => {
+    const app = await buildApp();
+    for (const url of ["/v1/incidents", `/v1/vehicles/${UUID}/incidents`, "/v1/speed-camera-fines", `/v1/vehicles/${UUID}/speed-camera-fines`]) {
+      expect((await app.inject({ method: "GET", url })).statusCode, url).toBe(401);
+    }
+    await app.close();
+  });
+});
+
+describe("red speed cameras", () => {
+  const camera = (maxspeed: number | null): SpeedCamera => ({ id: "c1", osmKey: "n1", lat: 45, lng: 9, maxspeed, name: "Cam", heading: null, oneway: null });
+  const at = (iso: string) => new Date(iso);
+  const hit = (maxspeed: number | null, ts = "2026-12-01T10:00:00Z"): CameraHit => ({ camera: camera(maxspeed), ts: at(ts), distanceM: 5 });
+  const reports = (speed: number, ts = "2026-12-01T10:00:00Z") => [{ ts: at(ts), speed }];
+
+  it("is green at the limit and red one km/h above it", () => {
+    expect(redPasses([hit(90)], reports(90))).toEqual([]);
+    expect(redPasses([hit(90)], reports(89))).toEqual([]);
+    const [red] = redPasses([hit(90)], reports(91));
+    expect(red).toMatchObject({ limitKmh: 90, speedKmh: 91, overByKmh: 1, cameraId: "c1" });
+  });
+
+  it("leaves out a camera with no known limit and a pass with no report close enough", () => {
+    expect(redPasses([hit(null)], reports(200))).toEqual([]);
+    expect(redPasses([hit(90)], reports(200, "2026-12-01T10:05:00Z"))).toEqual([]);
+  });
+
+  it("takes the report nearest in time, within two minutes", () => {
+    const list = [
+      { ts: at("2026-12-01T09:59:00Z"), speed: 60 },
+      { ts: at("2026-12-01T10:00:20Z"), speed: 95.4 },
+    ];
+    expect(speedNear(list, at("2026-12-01T10:00:00Z"))).toBe(95);
+    expect(speedNear(list, at("2026-12-01T10:30:00Z"))).toBeNull();
+  });
+
+  it("lists the red passes oldest first", () => {
+    const both = [...reports(100, "2026-12-01T10:00:00Z"), ...reports(100, "2026-12-01T09:00:00Z")];
+    const fines = redPasses([hit(90, "2026-12-01T10:00:00Z"), hit(90, "2026-12-01T09:00:00Z")], both);
+    expect(fines.map((f) => f.ts.toISOString())).toEqual(["2026-12-01T09:00:00.000Z", "2026-12-01T10:00:00.000Z"]);
+  });
+});
+
+describe("public API documentation", () => {
+  it("lists the events and red-camera endpoints", async () => {
+    const app = await buildApp();
+    const res = await app.inject({ method: "GET", url: "/v1/openapi.json" });
+    expect(res.statusCode).toBe(200);
+    const paths = Object.keys(res.json().paths);
+    for (const path of ["/v1/incidents", "/v1/vehicles/{id}/incidents", "/v1/speed-camera-fines", "/v1/vehicles/{id}/speed-camera-fines"]) {
+      expect(paths, path).toContain(path);
+    }
     await app.close();
   });
 });

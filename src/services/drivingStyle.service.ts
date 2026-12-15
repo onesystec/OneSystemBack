@@ -686,7 +686,8 @@ export interface DrivingIncident {
   speedLimit: number;
 }
 
-const MAX_INCIDENTS = 500;
+/** The most incidents one request returns (the newest). */
+export const MAX_INCIDENTS = 500;
 /** How long after a window ends the stored stretches may still be missing, and the longest window worked out on the spot. */
 const NOT_YET_STORED_MS = 45 * 60_000;
 const LIVE_STRETCH_WINDOW_MS = 24 * 60 * 60_000;
