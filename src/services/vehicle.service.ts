@@ -1,7 +1,8 @@
-import { and, eq } from "drizzle-orm";
+import { and, eq, ne } from "drizzle-orm";
 import { db } from "../db/client.js";
 import { devices, organizations, vehicles, type NewVehicle, type Vehicle } from "../db/schema/index.js";
 import { invalidateDeviceFleets } from "../realtime/deviceFleet.js";
+import { DEMO_PLAN } from "./demoPlan.js";
 
 /** `allowedArea` is a hard restriction (from the caller's JWT), not an optional UI
  * filter — when set, every read below excludes vehicles outside that área entirely,
@@ -16,23 +17,37 @@ export async function listVehiclesForOrg(orgId: string, allowedArea?: string | n
     .where(and(...conditions));
 }
 
-/** Every vehicle of every client: only for OneSystec's own people (the platform owns the hardware and sees all of it). */
+/**
+ * Every vehicle of every client: only for OneSystec's own people (the platform owns the hardware and sees all of it). Not the invented
+ * vehicles of the demonstration company (plan "demo", the account Google Play's reviewers use): they would show up among the real ones
+ * of a connected app, with made-up plates and positions.
+ */
 export async function listAllVehicles(): Promise<Vehicle[]> {
-  return db.select().from(vehicles);
+  const rows = await db
+    .select({ vehicle: vehicles })
+    .from(vehicles)
+    .innerJoin(organizations, eq(organizations.id, vehicles.orgId))
+    .where(ne(organizations.plan, DEMO_PLAN));
+  return rows.map((row) => row.vehicle);
 }
 
-/** The organizations that have vehicles: what OneSystec's fleet-wide views go through, one client at a time. */
+/** The organizations that have vehicles: what OneSystec's fleet-wide views go through, one client at a time (not the demonstration company). */
 export async function listOrgIdsWithVehicles(): Promise<string[]> {
-  const rows = await db.selectDistinct({ orgId: vehicles.orgId }).from(vehicles);
+  const rows = await db
+    .selectDistinct({ orgId: vehicles.orgId })
+    .from(vehicles)
+    .innerJoin(organizations, eq(organizations.id, vehicles.orgId))
+    .where(ne(organizations.plan, DEMO_PLAN));
   return rows.map((row) => row.orgId);
 }
 
-/** The clients that have vehicles, by name: what OneSystec's fleet-wide reports go through. */
+/** The clients that have vehicles, by name: what OneSystec's fleet-wide reports go through (the demonstration company is not a client). */
 export async function listOrgsWithVehicles(): Promise<Array<{ id: string; name: string }>> {
   return db
     .selectDistinct({ id: organizations.id, name: organizations.name })
     .from(vehicles)
     .innerJoin(organizations, eq(organizations.id, vehicles.orgId))
+    .where(ne(organizations.plan, DEMO_PLAN))
     .orderBy(organizations.name);
 }
 

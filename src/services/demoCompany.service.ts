@@ -3,6 +3,7 @@ import { db } from "../db/client.js";
 import { deviceEvents, devices, organizations, positions, userProducts, users, vehicles } from "../db/schema/index.js";
 import { publishPosition } from "../realtime/gateway.js";
 import { hashPassword, verifyPassword } from "./auth.service.js";
+import { DEMO_PLAN } from "./demoPlan.js";
 import { DEMO_VEHICLES, demoRecords } from "./demoFleet.js";
 import { touchLastSeen } from "./device.service.js";
 import { MODULE_KEYS } from "./modules.js";
@@ -13,7 +14,7 @@ import { getLatestPosition, storeAvlRecords } from "./position.service.js";
  * working without seeing any client. It exists only while DEMO_REVIEWER_PASSWORD is set. Its organization is marked by plan "demo";
  * nothing here writes to any other organization.
  */
-export const DEMO_PLAN = "demo";
+export { DEMO_PLAN };
 export const DEMO_EMAIL = "demo@onesystec.com";
 const DEMO_NAME = "Trasporti Demo";
 /** How much of the invented past is kept: enough for the history and the reports, without filling the database. */
