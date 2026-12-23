@@ -251,7 +251,19 @@ export async function exchangeAuthorizationCode(
     .where(and(eq(oauthGrants.userId, row.userId), eq(oauthGrants.clientId, client.id), isNull(oauthGrants.revokedAt)));
   for (const old of previous) await revokeGrant(old.id, now);
 
-  const [grant] = await db.insert(oauthGrants).values({ userId: row.userId, clientId: client.id, scope: row.scope }).returning();
+  // The vehicles the person had picked for this app stay picked when the app is connected again (also after disconnecting it):
+  // connecting must never widen by itself what the app sees. Picking "all" again is done in Settings.
+  const [last] = await db
+    .select({ vehicleIds: oauthGrants.vehicleIds })
+    .from(oauthGrants)
+    .where(and(eq(oauthGrants.userId, row.userId), eq(oauthGrants.clientId, client.id)))
+    .orderBy(desc(oauthGrants.createdAt))
+    .limit(1);
+
+  const [grant] = await db
+    .insert(oauthGrants)
+    .values({ userId: row.userId, clientId: client.id, scope: row.scope, vehicleIds: last?.vehicleIds ?? null })
+    .returning();
   await db.update(oauthCodes).set({ grantId: grant!.id }).where(eq(oauthCodes.id, row.id));
   const tokens = await issueTokens(grant!.id, row.userId, row.scope, now);
   await audit("token_issued", row.userId, client.clientId);

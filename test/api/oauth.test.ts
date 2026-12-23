@@ -300,6 +300,28 @@ describe("revocation", () => {
     expect((await positions(tokens.access_token)).statusCode).toBe(200);
   });
 
+  it("keeps the vehicles the person picked when the app is connected again, even after disconnecting it", async () => {
+    const connect = async () => {
+      const { pair, code } = await authorizeAs(bearer(USER_A, ORG_A));
+      return (await exchange(code, pair)).json().access_token as string;
+    };
+    const plates = async (token: string) => ((await positions(token)).json() as Array<{ plate: string }>).map((r) => r.plate).sort();
+    const connectionId = async () => (await app.inject({ method: "GET", url: "/oauth/connections", headers: bearer(USER_A, ORG_A) })).json()[0].id as string;
+    const pick = async (vehicleIds: string[] | null) =>
+      expect((await app.inject({ method: "PUT", url: `/oauth/connections/${await connectionId()}/vehicles`, headers: bearer(USER_A, ORG_A), payload: { vehicleIds } })).statusCode).toBe(204);
+
+    await connect();
+    await pick([ID(11)]);
+    expect(await plates(await connect())).toEqual(["GA123BC"]);
+
+    expect((await app.inject({ method: "DELETE", url: `/oauth/connections/${await connectionId()}`, headers: bearer(USER_A, ORG_A) })).statusCode).toBe(204);
+    expect(await plates(await connect())).toEqual(["GA123BC"]);
+
+    // Back to "all" for the tests that follow.
+    await pick(null);
+    expect(await plates(await connect())).toEqual(["GA123BC", "GB456DE"]);
+  });
+
   it("lets the person see their connected apps and disconnect one, and only their own", async () => {
     const { pair, code } = await authorizeAs(bearer(USER_B, ORG_B));
     const tokens = (await exchange(code, pair)).json();
